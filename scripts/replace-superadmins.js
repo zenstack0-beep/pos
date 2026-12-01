@@ -5,7 +5,6 @@ const readline = require('node:readline');
 const readlinePromises = require('node:readline/promises');
 const { stdin, stdout } = require('node:process');
 const { MongoClient } = require('mongodb');
-const { hash } = require('../api/_password');
 const auth = require('../api/_sa_auth');
 const { audit } = require('../api/_sa_audit');
 
@@ -17,9 +16,9 @@ function safeError(message) {
   return error;
 }
 
-function readSecret(prompt) {
+function readHidden(prompt) {
   if (!stdin.isTTY || typeof stdin.setRawMode !== 'function') {
-    return Promise.reject(safeError('Run this command in an interactive terminal so the password can be entered without echo.'));
+    return Promise.reject(safeError('Run this command in an interactive terminal so the connection string can be entered without echo.'));
   }
 
   return new Promise((resolve, reject) => {
@@ -27,7 +26,6 @@ function readSecret(prompt) {
     const wasRaw = !!stdin.isRaw;
     const chars = [];
     let finished = false;
-
     const finish = (error, value) => {
       if (finished) return;
       finished = true;
@@ -37,17 +35,12 @@ function readSecret(prompt) {
       if (error) reject(error);
       else resolve(value);
     };
-
     const onKeypress = (char, key = {}) => {
       if (key.ctrl && key.name === 'c') return finish(safeError('Cancelled.'));
       if (key.name === 'return' || key.name === 'enter') return finish(null, chars.join(''));
-      if (key.name === 'backspace') {
-        chars.pop();
-        return;
-      }
+      if (key.name === 'backspace') return void chars.pop();
       if (char && !key.ctrl && !key.meta) chars.push(char);
     };
-
     stdout.write(prompt);
     stdin.setRawMode(true);
     stdin.on('keypress', onKeypress);
@@ -79,7 +72,7 @@ async function main() {
     throw safeError('Run this script directly with node, not through vercel env run. Vercel Secrets cannot be pulled into a local recovery process.');
   }
   const configuredUri = String(process.env.MONGODB_URI || '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-  const uri = configuredUri || await readSecret('Production MongoDB URI (input is hidden): ');
+  const uri = configuredUri || await readHidden('Production MongoDB URI (input is hidden): ');
   const configuredDatabase = String(process.env.MONGODB_DB || '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
   const databaseName = configuredDatabase || await readDatabaseName();
 
@@ -113,10 +106,6 @@ async function main() {
     const existingCount = await admins.countDocuments({});
     stdout.write(`Connected to ${host}/${databaseName}. Existing superadmin records: ${existingCount}.\n`);
 
-    const password = await readSecret('New password (at least 14 characters): ');
-    const confirmation = await readSecret('Confirm new password: ');
-    if (password.length < 14) throw safeError('Password must be at least 14 characters. No database changes were made.');
-    if (password !== confirmation) throw safeError('Passwords did not match. No database changes were made.');
     await confirm(`${host}/${databaseName}`);
 
     const now = new Date();
@@ -125,7 +114,6 @@ async function main() {
       email: TARGET_EMAIL,
       role: 'root',
       active: true,
-      passwordHash: await hash(password),
       totp: null,
       pendingTotp: null,
       mfaEnabled: false,
@@ -160,7 +148,7 @@ async function main() {
     }
 
     stdout.write(`Replaced all superadmin accounts. ${TARGET_EMAIL} is now the sole active root account.\n`);
-    stdout.write('Sign in with the new password and complete authenticator enrollment.\n');
+    stdout.write('Run scripts/reset-superadmin-mfa.js for this account before signing in.\n');
   } finally {
     await client.close();
   }

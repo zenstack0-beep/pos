@@ -49,7 +49,7 @@ async function main() {
       for (const r of f.rows) console.log(`  - ${r.email}  role=${r.role}  active=${r.active}  mfa=${!!r.mfaEnabled}`);
     }
     const inTarget = found.find((f) => f.name === target);
-    if (!inTarget) console.log(`\nProblem: database "${target}" has no super admin, so sign-in always says "Invalid email or password".`);
+    if (!inTarget) console.log(`\nProblem: database "${target}" has no super admin, so code-only sign-in cannot find an account.`);
 
     if (!source) {
       console.log('\nTo fix, either:\n  A) set MONGODB_DB in Vercel to the database that holds your super admin, then redeploy; or\n  B) re-run this script with SOURCE_DB=<that database> CONFIRM=yes to copy the account into "' + target + '".');

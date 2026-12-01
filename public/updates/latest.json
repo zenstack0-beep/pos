@@ -1,18 +1,18 @@
 {
-  "version": "1.4.3",
-  "notes": "Fixed the Windows relaunch and offline data recovery issues. Windows Portable users: download the full package from https://github.com/zenstack0-beep/pos/releases/tag/v1.4.3, extract it to a new folder, and run The Smart POS.exe. Do not use Install and restart for portable copies. Installed Windows and Mac clients can use Install and restart.",
+  "version": "1.4.4",
+  "notes": "Improved Windows update installation handling and macOS app replacement recovery.",
   "platforms": {
     "win32-x64": {
-      "url": "https://github.com/zenstack0-beep/pos/releases/download/v1.4.3/The-Smart-POS-Setup-1.4.3.exe",
-      "sha256": "27478d2f107ce2496a2ff2d7f9df3600cb68672ff44d1bc4378a3bac46619e53"
+      "url": "https://github.com/zenstack0-beep/pos/releases/download/v1.4.4/The-Smart-POS-Setup-1.4.4.exe",
+      "sha256": "a312b3b53c9861938f5ec094221d59546393b5fe78c408b91f8c237754589c84"
     },
     "darwin-arm64": {
-      "url": "https://github.com/zenstack0-beep/pos/releases/download/v1.4.3/The-Smart-POS-1.4.3-arm64.dmg",
-      "sha256": "474542a55cddc766ec8a70eb91964442b4612b81e0ce04f408d1ffb86a0dcefb"
+      "url": "https://github.com/zenstack0-beep/pos/releases/download/v1.4.4/The-Smart-POS-1.4.4-arm64.dmg",
+      "sha256": "94484c7594de5022e409aedb2356dbe25b4fc17de805f143298851e278a93571"
     },
     "darwin-x64": {
-      "url": "https://github.com/zenstack0-beep/pos/releases/download/v1.4.3/The-Smart-POS-1.4.3-x64.dmg",
-      "sha256": "c0fa990b509099263a9d9b5be5df5ce2086efffff1c2f777c092884273fad6f2"
+      "url": "https://github.com/zenstack0-beep/pos/releases/download/v1.4.4/The-Smart-POS-1.4.4-x64.dmg",
+      "sha256": "fe40c139774db1ca1a7c4def8ce620340df7c6a748784726c875be62f973bf0d"
     }
   }
 }

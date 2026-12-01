@@ -15,7 +15,7 @@
 <!-- Shown only while the page checks for an existing session -->
 <div id="boot" class="boot">Loading…</div>
 
-<!-- ============ SIGN-IN / MFA SETUP SCREENS ============ -->
+<!-- ============ SIGN-IN SCREEN ============ -->
 <div id="auth" class="auth" hidden>
   <aside class="auth-side" aria-hidden="true">
     <div class="mark">SP</div>
@@ -34,61 +34,20 @@
 
       <noscript><p class="form-error">JavaScript is required to use the control panel.</p></noscript>
 
-      <!-- Step 1: sign in -->
+      <!-- Sign in with an authenticator code -->
       <form id="login-form" method="post" action="/superadmin/" novalidate>
         <h1>Super admin sign in</h1>
-        <p class="muted">Restricted area. Use your super admin account &mdash; shop (client) logins do not work here.</p>
+        <p class="muted">Enter the current code from your super admin authenticator app. Shop logins do not work here.</p>
         <div id="login-error" class="form-error" role="alert" hidden></div>
 
         <label class="field">
-          <span>Email</span>
-          <input id="login-email" name="email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" required>
-        </label>
-
-        <label class="field">
-          <span>Password</span>
-          <span class="pw">
-            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
-            <button type="button" id="pw-toggle" aria-pressed="false" aria-label="Show password">Show</button>
-          </span>
-          <small id="caps" hidden>Caps Lock is on.</small>
-        </label>
-
-        <label class="field">
-          <span>Authenticator or recovery code</span>
+          <span>Authenticator code</span>
           <input id="login-code" name="code" type="text" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="32">
-          <small>6-digit code from your authenticator app. Leave empty the first time you sign in &mdash; you will set up MFA next.</small>
+          <small>Use your current 6-digit code. A one-time recovery code also works.</small>
         </label>
 
         <button type="submit" id="login-submit" class="primary block">Sign in</button>
-        <p class="auth-foot">Protected by multi-factor authentication. Sessions expire automatically.</p>
-      </form>
-
-      <!-- Step 2 (first sign-in only): MFA enrolment -->
-      <form id="enroll-form" method="post" action="/superadmin/" novalidate hidden>
-        <h1>Set up two-factor authentication</h1>
-        <p class="muted">MFA is required for every super admin account before the panel unlocks.</p>
-        <div id="enroll-error" class="form-error" role="alert" hidden></div>
-
-        <ol class="steps">
-          <li>
-            In your authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password&hellip;) add a new account using this key:
-            <div class="keybox"><code id="enroll-secret" class="mono"></code></div>
-            <div class="inline">
-              <button type="button" id="enroll-copy">Copy key</button>
-              <a id="enroll-link" class="linkbtn" href="#">Open in authenticator app</a>
-            </div>
-          </li>
-          <li>Enter the 6-digit code the app shows for this account.</li>
-        </ol>
-
-        <label class="field">
-          <span>6-digit code</span>
-          <input id="enroll-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
-        </label>
-
-        <button type="submit" id="enroll-submit" class="primary block">Confirm and continue</button>
-        <button type="button" id="enroll-cancel" class="link">Cancel and sign out</button>
+        <p class="auth-foot">Sessions expire automatically. If your authenticator is unavailable, ask the system owner to reset MFA.</p>
       </form>
     </div>
   </section>

@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $=s=>document.querySelector(s), main=$('#main'), nav=$('#nav'), notice=$('#notice'), modal=$('#modal');
-  let csrf='', admin=null, page=1, tenantName='', pending=null;
+  let csrf='', admin=null, page=1, tenantName='';
   const el=(tag,text,cls)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=String(text);if(cls)x.className=cls;return x;};
   const safeCsv=rows=>rows.map(row=>row.map(value=>{let s=String(value??'');if(typeof value==='string'&&/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}).join(',')).join('\r\n');
   const btn=(label,fn,cls='')=>{const b=el('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
@@ -17,7 +17,7 @@
       const err=Object.assign(Error(d.error||(r.status===404?'The superadmin API was not found on this server.':`Request failed (${r.status})`)),{status:r.status,code:d.code});
       if(admin&&name!=='session.login'&&(d.code==='UNAUTHENTICATED'||d.code==='MFA_REQUIRED')){
         err.handled=true;
-        endSession(d.code==='MFA_REQUIRED'?'Two-factor setup was not completed. Please sign in again.':'Your session has expired. Please sign in again.');
+        endSession(d.code==='MFA_REQUIRED'?'MFA is not configured for this account. Ask the system owner to set it up, then sign in again.':'Your session has expired. Please sign in again.');
       }
       throw err;
     }
@@ -33,31 +33,21 @@
   const modalShow=(title,content,actions)=>{$('#modal-title').textContent=title;const b=$('#modal-body');b.replaceChildren();if(typeof content==='string')b.append(el('p',content));else b.append(content);const a=$('#modal-actions');a.replaceChildren(...actions);modal.hidden=false;actions[0]?.focus();};
   const secret=(label,value)=>{const box=el('div'),x=el('p',label),v=el('code',value,'mono');box.append(x,v);modal.dataset.secret='true';modalShow('Save this secret now',box,[btn('Copy',async()=>{await navigator.clipboard.writeText(value);toast('Copied to clipboard');}),btn('I have saved it',()=>{modal.dataset.secret='false';modal.hidden=true;})]);};
   /* ================= Sign-in, MFA setup and session handling ================= */
-  const boot=$('#boot'), authBox=$('#auth'), appBox=$('#app'), loginForm=$('#login-form'), enrollForm=$('#enroll-form');
-  const loginEmail=$('#login-email'), loginPass=$('#login-password'), loginCode=$('#login-code'), loginSubmit=$('#login-submit'), loginError=$('#login-error');
-  const enrollCode=$('#enroll-code'), enrollSubmit=$('#enroll-submit'), enrollError=$('#enroll-error');
+  const boot=$('#boot'), authBox=$('#auth'), appBox=$('#app'), loginForm=$('#login-form');
+  const loginCode=$('#login-code'), loginSubmit=$('#login-submit'), loginError=$('#login-error');
   const formMsg=(box,text,info)=>{box.textContent=text||'';box.hidden=!text;box.classList.toggle('info',!!info);};
   const view=name=>{
     boot.hidden=true;
     appBox.hidden=name!=='app';
     authBox.hidden=name==='app';
     loginForm.hidden=name!=='login';
-    enrollForm.hidden=name!=='enroll';
-    document.title=name==='app'?'Smart POS Superadmin':name==='enroll'?'Set up MFA · Smart POS Superadmin':'Sign in · Smart POS Superadmin';
+    document.title=name==='app'?'Smart POS Superadmin':'Sign in · Smart POS Superadmin';
   };
   function showLogin(message,info=true){
     view('login');
     formMsg(loginError,message,info);
-    loginPass.value='';loginCode.value='';
-    (loginEmail.value?loginPass:loginEmail).focus();
-  }
-  function showEnroll(){
-    view('enroll');
-    formMsg(enrollError,'');
-    const key=pending.secret, label='Smart POS Superadmin';
-    $('#enroll-secret').textContent=key.replace(/(.{4})/g,'$1 ').trim();
-    $('#enroll-link').href=`otpauth://totp/${encodeURIComponent(label)}:${encodeURIComponent(pending.email)}?secret=${key}&issuer=${encodeURIComponent(label)}&algorithm=SHA1&digits=6&period=30`;
-    enrollCode.value='';enrollCode.focus();
+    loginCode.value='';
+    loginCode.focus();
   }
   function showApp(){
     view('app');
@@ -70,7 +60,7 @@
     const settingsLink=nav.querySelector('a[href="#/settings"]');if(settingsLink)settingsLink.hidden=admin?.role!=='root';
   }
   function endSession(message,info=true){
-    csrf='';admin=null;pending=null;
+    csrf='';admin=null;
     modal.hidden=true;modal.dataset.secret='false';
     notice.replaceChildren();
     showLogin(message,info);
@@ -80,69 +70,24 @@
 
   loginForm.addEventListener('submit',async e=>{
     e.preventDefault();
-    const email=loginEmail.value.trim(),password=loginPass.value,code=cleanCode(loginCode.value);
-    if(!email.includes('@')||!password){formMsg(loginError,'Enter your email address and password.');(email.includes('@')?loginPass:loginEmail).focus();return;}
+    const code=cleanCode(loginCode.value);
+    if(!/^\d{6}$/.test(code)&&!/^[a-f0-9]{16}$/.test(code)){formMsg(loginError,'Enter a 6-digit authenticator code or a one-time recovery code.');loginCode.focus();return;}
     formMsg(loginError,'');
     loginSubmit.disabled=true;loginSubmit.textContent='Signing in…';
     try{
-      const r=await api('session.login',{email,password,code});
+      const r=await api('session.login',{code});
       csrf=r.csrf;
-      loginPass.value='';loginCode.value='';
-      if(r.mfaEnrollmentRequired){
-        pending={email:r.email||email,role:r.role,secret:r.totpSecret};
-        showEnroll();
-      }else{
-        admin=r.admin||{email,role:''};
-        showApp();
-        await go(location.hash&&location.hash!=='#/'?location.hash:'#/dashboard');
-      }
+      loginCode.value='';
+      admin=r.admin||{email:'',role:''};
+      showApp();
+      await go(location.hash&&location.hash!=='#/'?location.hash:'#/dashboard');
     }catch(err){
-      loginPass.value='';
+      loginCode.value='';
       formMsg(loginError,err.message,false);
-      (err.code==='INVALID_MFA'?loginCode:loginPass).focus();
+      loginCode.focus();
     }finally{
       loginSubmit.disabled=false;loginSubmit.textContent='Sign in';
     }
-  });
-
-  $('#pw-toggle').addEventListener('click',()=>{
-    const show=loginPass.type==='password';
-    loginPass.type=show?'text':'password';
-    $('#pw-toggle').textContent=show?'Hide':'Show';
-    $('#pw-toggle').setAttribute('aria-pressed',String(show));
-    $('#pw-toggle').setAttribute('aria-label',show?'Hide password':'Show password');
-    loginPass.focus();
-  });
-  const caps=ev=>{if(ev.getModifierState)$('#caps').hidden=!ev.getModifierState('CapsLock');};
-  loginPass.addEventListener('keydown',caps);loginPass.addEventListener('keyup',caps);loginPass.addEventListener('blur',()=>{$('#caps').hidden=true;});
-
-  enrollForm.addEventListener('submit',async e=>{
-    e.preventDefault();
-    const code=cleanCode(enrollCode.value);
-    if(!/^\d{6}$/.test(code)){formMsg(enrollError,'Enter the 6-digit code from your authenticator app.');enrollCode.focus();return;}
-    formMsg(enrollError,'');
-    enrollSubmit.disabled=true;enrollSubmit.textContent='Verifying…';
-    try{
-      const done=await api('session.enroll',{code});
-      csrf=done.csrf;
-      admin={email:pending.email,role:pending.role};pending=null;
-      showApp();
-      await go('#/dashboard');
-      secret('Recovery codes. Store them securely; they will not be shown again.',done.recoveryCodes.join('\n'));
-    }catch(err){
-      if(err.code==='UNAUTHENTICATED'){endSession('Your setup session expired. Please sign in again.');}
-      else{formMsg(enrollError,err.message,false);enrollCode.value='';enrollCode.focus();}
-    }finally{
-      enrollSubmit.disabled=false;enrollSubmit.textContent='Confirm and continue';
-    }
-  });
-  $('#enroll-copy').addEventListener('click',async()=>{
-    try{await navigator.clipboard.writeText(pending.secret);formMsg(enrollError,'Key copied to clipboard.',true);}
-    catch(_){formMsg(enrollError,'Copy failed. Select the key above and copy it manually.');}
-  });
-  $('#enroll-cancel').addEventListener('click',async()=>{
-    try{await api('session.logout',{});}catch(_){}
-    endSession('Sign-in cancelled. MFA must be set up before you can use the panel.');
   });
 
   /* ================= Shared helpers ================= */

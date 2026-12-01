@@ -104,7 +104,7 @@ async function main() {
 
     await database.collection('superadmin_sessions').deleteMany({ adminId: admin.id });
     await auth.rateClear(database, `account:${email}`);
-    stdout.write('Password and MFA were reset. Sign in with the new password and enroll an authenticator.\n');
+    stdout.write('The password hash and MFA were reset. Run scripts/reset-superadmin-mfa.js to provision an authenticator before code-only sign-in.\n');
   } finally {
     await client.close();
   }

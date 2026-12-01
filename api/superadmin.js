@@ -21,17 +21,28 @@ module.exports=async function(req,res){for(const[k,v]of Object.entries(headers))
  if(route==='session.login'){
   if(req.method!=='POST')return json(res,405,{error:'Method not allowed',code:'METHOD'},headers);
   if(!A.originOK(req))return json(res,403,{error:'Same-origin request required',code:'CSRF'},headers);
-  const email=String(body.email||'').trim().toLowerCase(), password=String(body.password||''), ip=String(req.headers['x-real-ip']||req.headers['x-forwarded-for']||'').split(',')[0];
-  if(await A.rateBlocked(dbx,`ip:${ip}`,30)||await A.rateBlocked(dbx,`account:${email}`,8))return json(res,429,{error:'Too many sign-in attempts. Try again in 10 minutes.',code:'RATE_LIMIT'},headers);
-  const admins=dbx.collection('superadmins'), admin=await admins.findOne({email,active:true});
-  if(!admin){try{if(!await admins.estimatedDocumentCount())console.error(`Super admin sign-in failed: the "superadmins" collection in database "${dbx.databaseName}" is empty. Check MONGODB_DB in Vercel, or run scripts/fix-superadmin-db.js.`);else console.error(`Super admin sign-in failed: no active account with that email in database "${dbx.databaseName}".`);}catch(_){}}
-  if(admin?.lockedUntil&&new Date(admin.lockedUntil)>new Date())return json(res,423,{error:'Account temporarily locked',code:'LOCKED'},headers);
-  let valid=!!admin&&await verify(password,admin.passwordHash);
-  if(valid&&admin.mfaEnabled){const expected=A.decryptTotp(admin.totp);valid=A.safeEqual(A.totp(expected),body.code)||A.safeEqual(A.totp(expected,Date.now()-30000),body.code)||A.safeEqual(A.totp(expected,Date.now()+30000),body.code);if(!valid){const digest=A.sha(String(body.code||''));const recovery=(admin.recoveryHashes||[]).find(x=>A.safeEqual(x,digest));if(recovery){await admins.updateOne({id:admin.id},{$pull:{recoveryHashes:recovery}});valid=true;}}}
-  if(!valid){await A.rateFail(dbx,`ip:${ip}`);await A.rateFail(dbx,`account:${email}`);if(admin){const attempt=await admins.findOneAndUpdate({id:admin.id},{$inc:{failedLogins:1}},{returnDocument:'after'});const doc=attempt?.value||attempt;if((doc?.failedLogins||0)>=5)await admins.updateOne({id:admin.id},{$set:{lockedUntil:new Date(Date.now()+15*60000),failedLogins:0}});}return json(res,401,{error:admin?.mfaEnabled?'Invalid password or MFA code':'Invalid email or password',code:admin?.mfaEnabled?'INVALID_MFA':'INVALID_CREDENTIALS'},headers);}
-  await A.rateClear(dbx,`account:${email}`);await admins.updateOne({id:admin.id},{$set:{failedLogins:0,lockedUntil:null,lastLoginAt:new Date()}});await dbx.collection('superadmin_sessions').deleteMany({adminId:admin.id});const csrf=await A.createSession(dbx,admin,req,res);
-  if(!admin.mfaEnabled){const secret=A.b32(crypto.randomBytes(20));await admins.updateOne({id:admin.id},{$set:{pendingTotp:A.encryptTotp(secret)}});return json(res,200,{authenticated:true,mfaEnrollmentRequired:true,csrf,totpSecret:secret,email:admin.email,role:admin.role},headers);}
-  await audit(dbx,{id:admin.id,email:admin.email,role:admin.role},req,'session.login','session',admin.id,null,'Super admin signed in');return json(res,200,{authenticated:true,csrf,admin:{email:admin.email,role:admin.role}},headers);
+  const code=String(body.code||'').trim().replace(/\s+/g,'').toLowerCase(), ip=A.clientIp(req)||'unknown', ipKey=`ip:${ip}`;
+  if(await A.rateBlocked(dbx,ipKey,8))return json(res,429,{error:'Too many sign-in attempts. Try again in 10 minutes.',code:'RATE_LIMIT'},headers);
+  const admins=dbx.collection('superadmins');
+  let matches=[];
+  if(/^\d{6}$/.test(code)||/^[a-f0-9]{16}$/.test(code)){
+   const eligible=await admins.find({active:true,mfaEnabled:true,totp:{$type:'string'}},{projection:{_id:0,id:1,email:1,role:1,totp:1,recoveryHashes:1,lockedUntil:1}}).toArray();
+   const digest=/^[a-f0-9]{16}$/.test(code)?A.sha(code):'';
+   for(const candidate of eligible){
+    let valid=false,recovery=false;
+    if(/^\d{6}$/.test(code)){
+     try{const secret=A.decryptTotp(candidate.totp),now=Date.now();valid=A.safeEqual(A.totp(secret,now),code)||A.safeEqual(A.totp(secret,now-30000),code)||A.safeEqual(A.totp(secret,now+30000),code);}catch(error){if(/^SUPERADMIN_SESSION_SECRET /.test(String(error.message)))throw error;}
+    }else if(digest){recovery=(candidate.recoveryHashes||[]).some(value=>A.safeEqual(value,digest));valid=recovery;}
+    if(valid)matches.push({admin:candidate,recovery,digest});
+   }
+  }
+  if(matches.length!==1){await A.rateFail(dbx,ipKey);return json(res,401,{error:'Invalid authenticator or recovery code',code:'INVALID_MFA'},headers);}
+  const matched=matches[0], admin=matched.admin;
+  if(admin.lockedUntil&&new Date(admin.lockedUntil)>new Date()){await A.rateFail(dbx,ipKey);return json(res,423,{error:'Account temporarily locked',code:'LOCKED'},headers);}
+  const update=await admins.updateOne({id:admin.id,active:true,mfaEnabled:true,...(matched.recovery?{recoveryHashes:matched.digest}:{totp:admin.totp})},matched.recovery?{$pull:{recoveryHashes:matched.digest},$set:{failedLogins:0,lockedUntil:null,lastLoginAt:new Date()}}:{$set:{failedLogins:0,lockedUntil:null,lastLoginAt:new Date()}});
+  if(!update.matchedCount||matched.recovery&&!update.modifiedCount){await A.rateFail(dbx,ipKey);return json(res,401,{error:'Invalid authenticator or recovery code',code:'INVALID_MFA'},headers);}
+  await A.rateClear(dbx,ipKey);await dbx.collection('superadmin_sessions').deleteMany({adminId:admin.id});const csrf=await A.createSession(dbx,admin,req,res);
+  await audit(dbx,{id:admin.id,email:admin.email,role:admin.role},req,'session.login','session',admin.id,null,matched.recovery?'Super admin signed in with a one-time recovery code':'Super admin signed in with an authenticator code');return json(res,200,{authenticated:true,csrf,admin:{email:admin.email,role:admin.role}},headers);
  }
  const who=await A.authenticate(dbx,req,res,route);if(!who)return json(res,401,{error:'Sign in required',code:'UNAUTHENTICATED'},headers);if(who.error)return json(res,who.status,{error:who.error,code:who.code},headers);const {admin,session}=who;
  const requireMethod=(m)=>{if(req.method!==m)throw fail('Method not allowed',405,'METHOD');};

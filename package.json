@@ -1,6 +1,6 @@
 {
   "name": "the-smart-pos",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "The Smart - POS & Inventory for mobile phone and accessories shop",
   "main": "main.js",
   "scripts": {
@@ -13,6 +13,7 @@
     "dist:win": "npm run license:prepare && electron-builder --win nsis --x64 && node scripts/prepare-client.js win",
     "dist:mac": "npm run license:prepare && electron-builder --mac dmg --arm64 && electron-builder --mac dmg --x64 && node scripts/prepare-client.js mac",
     "dist:mac:x64": "npm run license:prepare && electron-builder --mac dmg --x64 && node scripts/prepare-client.js mac-x64",
+    "prepare:client": "node scripts/prepare-client.js all",
     "release:stage": "node scripts/prepare-update-manifest.js",
     "release:manifest": "node scripts/prepare-update-manifest.js",
     "build:ui-manifest": "node scripts/build-ui-manifest.js",

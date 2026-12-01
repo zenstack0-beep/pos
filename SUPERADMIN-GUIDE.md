@@ -25,10 +25,10 @@ Never use the same value for both session secrets. Leave `SUPERADMIN_ALLOWED_IPS
 Run locally from a trusted machine with network access to Atlas:
 
 ```sh
-MONGODB_URI='mongodb+srv://…' SA_EMAIL='owner@example.com' SA_PASSWORD='at-least-14-characters' node scripts/create-superadmin.js
+MONGODB_URI='mongodb+srv://…' SA_EMAIL='owner@example.com' node scripts/create-superadmin.js
 ```
 
-The CLI stores a scrypt password hash and prints only a success message. Open `/superadmin/`, sign in, add the displayed TOTP secret to an authenticator, and confirm the current code. Save the one-time recovery codes securely. MFA is required before normal panel routes are available.
+The panel signs in with an authenticator code only. After creating an account, initialize its authenticator from a trusted terminal using the MFA setup command below. The command prints a TOTP key and one-time recovery codes; add the key to an authenticator app and store the recovery codes securely. No email or password is entered on the panel sign-in page. Every account must have MFA configured before it can sign in.
 
 ## Daily operations
 
@@ -44,23 +44,17 @@ The CLI stores a scrypt password hash and prints only a success message. Open `/
 
 ## Secret rotation and recovery
 
-Changing `POS_SESSION_SECRET` invalidates shop sessions. Changing `SUPERADMIN_SESSION_SECRET` invalidates super admin cookie sessions and makes encrypted TOTP values unreadable, so schedule it with MFA re-enrollment. The recovery script clears MFA for one active account, invalidates its active sessions, and forces enrollment at the next login:
+Changing `POS_SESSION_SECRET` invalidates shop sessions. Changing `SUPERADMIN_SESSION_SECRET` invalidates super admin cookie sessions and makes encrypted TOTP values unreadable, so schedule it with MFA re-enrollment. The MFA setup command provisions or rotates an authenticator key for one active account and revokes its active sessions:
 
 When moving to a new Vercel project, first point it at the existing live MongoDB database and keep the existing `SUPERADMIN_SESSION_SECRET` if you still have it. The key must be at least 48 characters. If the old key is unavailable, set a new key of at least 48 characters and redeploy, then run the recovery script below using the new project's exact `MONGODB_URI` and `MONGODB_DB`. Do not run recovery against a local or old-project database; the account reset must target the database used by the live deployment.
 
 ```sh
-MONGODB_URI='mongodb+srv://…' SA_EMAIL='owner@example.com' node scripts/reset-superadmin-mfa.js
+MONGODB_URI='mongodb+srv://…' MONGODB_DB='the_smart_pos' SUPERADMIN_SESSION_SECRET='…' SA_EMAIL='owner@example.com' node scripts/reset-superadmin-mfa.js
 ```
 
-The script accepts `SA_EMAIL` or `SUPERADMIN_EMAIL` and requires typing `RESET-MFA` interactively. It clears only the named active account's MFA, recovery codes, temporary lockout and sessions. Run it only on a trusted machine with database access, then sign in with the existing password and enroll a new authenticator immediately.
+The script accepts `SA_EMAIL` or `SUPERADMIN_EMAIL` and requires typing `RESET-MFA` interactively. It sets a new encrypted TOTP key, replaces recovery codes, clears temporary lockout, and revokes the account's sessions. It requires the same `MONGODB_URI`, `MONGODB_DB`, and `SUPERADMIN_SESSION_SECRET` as the deployed app. Run it only on a trusted machine, add the printed key to an authenticator immediately, and protect the terminal output because it includes recovery codes.
 
-If the password is also rejected, use the combined recovery command below. `vercel env pull` may replace Production secrets with `[SENSITIVE]`; run the command through Vercel so the script receives the Production MongoDB connection and encryption key directly. It requires the Production session secret to be at least 48 characters, confirms the active account, and reads the new password twice without echoing it:
-
-```sh
-SA_EMAIL='admin@example.com' vercel env run -e production -- node scripts/recover-superadmin.js
-```
-
-Type `RESET-SUPERADMIN` when prompted. This changes the named account's password, clears its MFA and recovery codes, unlocks it, and revokes its sessions. Then sign in at `/superadmin/` and enroll a new authenticator. Use the same database as the live deployment; the script refuses redacted connection placeholders.
+If you lose access to the authenticator, run the MFA setup command above for that account. The command replaces its authenticator key and recovery codes and revokes its active sessions. The sign-in page does not use account passwords.
 
 ## Future desktop entitlement protocol
 
