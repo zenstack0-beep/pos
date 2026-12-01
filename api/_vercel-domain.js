@@ -81,7 +81,10 @@ async function attachDomain(domain, creds, wildcardDomain = null) {
 
   let verified = record.verified === true;
   let verification = Array.isArray(record.verification) ? record.verification : [];
-  if (!verified) {
+  // The confirmed project wildcard already supplies routing and TLS. Do not
+  // spend another Vercel API round trip asking it to verify the pending exact
+  // hostname when the verified wildcard is sufficient for this tenant.
+  if (!verified && !wildcardDomain) {
     const check = await vercelCall('POST', `${base}/${encodeURIComponent(domain)}/verify`, creds).catch(() => null);
     if (check?.ok) {
       verified = check.result?.verified === true;

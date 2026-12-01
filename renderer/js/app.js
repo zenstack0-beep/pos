@@ -193,41 +193,8 @@ async function openNewTenant(tenantUrl, handoffToken) {
   const target = new URL(tenantUrl);
   if (target.protocol !== 'https:' || !target.hostname) throw new Error('The new POS address is invalid. Please contact support.');
   target.searchParams.set('handoff', handoffToken);
-  // A domain can be attached before DNS/TLS and edge routing have propagated.
-  // Keep checking, but give the user a direct way to retry navigation so a
-  // slow or inconsistent status response cannot strand them on this page.
-  const expectedSlug = target.hostname.slice(0, target.hostname.indexOf('.'));
-  const fallbackAt = Date.now() + 8 * 1000;
-  let fallbackShown = false;
-  let attempt=0;
-  while(Date.now() < fallbackAt){
-    try {
-      const response=await fetchWithTimeout(`${target.origin}/api/auth?mode=status`,{credentials:'omit',cache:'no-store',redirect:'follow'},10000);
-      if(response.ok){
-        const status=await response.json().catch(()=>null);
-        if(status?.tenant?.slug===expectedSlug){location.replace(target.href);return;}
-      }
-    } catch {}
-    const delay=Math.min(1500*Math.pow(1.5,attempt++),10000);
-    await new Promise(resolve=>setTimeout(resolve,Math.min(delay, Math.max(0,fallbackAt-Date.now()))));
-  }
-  const card = document.querySelector('#authProcessing .auth-processing-card');
-  if (card) {
-    const message = card.querySelector('p');
-    if (message) message.textContent = 'Your POS address is ready. Open it to sign in to your new shop.';
-    const open = document.createElement('a');
-    open.className = 'btn btn-p'; open.textContent = 'Open your POS';
-    open.href = target.href;
-    open.style.display = 'inline-block';
-    open.style.margin = '12px 0';
-    open.style.textDecoration = 'none';
-    open.setAttribute('aria-label', `Open your POS at ${target.origin}`);
-    const address = document.createElement('p');
-    address.className = 'pos-address';
-    address.style.cssText = 'margin:0 0 10px;overflow-wrap:anywhere;font-size:13px';
-    address.textContent = target.origin;
-    card.append(open, address);
-  }
+  // Registration only succeeds after the tenant record is stored and the
+  // verified wildcard is confirmed, so go straight to its secure handoff.
   location.replace(target.href);
 }
 const isTenantHost = () => liveTenant ? liveTenant.slug !== 'main' : false;
@@ -235,7 +202,11 @@ const isTenantHost = () => liveTenant ? liveTenant.slug !== 'main' : false;
 async function liveSignIn(username, password) {
   const r = await fetchWithTimeout('/api/auth?mode=login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({username,password})});
   const result = await readApiResponse(r, 'Sign-in failed');
-  const cloud = await fetchWithTimeout('/api/data',{credentials:'same-origin'}), response = await readApiResponse(cloud, 'Could not load cloud data');
+  // The login response includes this tenant's snapshot, avoiding a second
+  // sequential round trip after the password has already been verified.
+  const response = result.data && Number.isInteger(result.revision)
+    ? { data: result.data, revision: result.revision }
+    : await readApiResponse(await fetchWithTimeout('/api/data',{credentials:'same-origin'}), 'Could not load cloud data');
   cloudRevision = response.revision; cloudBaseData = JSON.parse(JSON.stringify(response.data)); cloudMutationId = ''; db = response.data && typeof response.data === 'object' ? response.data : defaults();
   db = normalizeData(db);
   const conflict = JSON.parse(localStorage.getItem(CLOUD_CONFLICT_KEY) || 'null');
@@ -254,7 +225,8 @@ async function fetchLoginHandoff() {
   history.replaceState(null,'',location.pathname+(params.size?`?${params}`:'')+location.hash);
   const r=await fetchWithTimeout('/api/auth?mode=handoff',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({token})});
   const result=await readApiResponse(r,'Sign-in could not be completed');
-  let status={authenticated:!!result.user,user:result.user,license:result.license};
+  let status={authenticated:!!result.user,user:result.user,license:result.license,siteBranding:result.siteBranding};
+  if(result.data && Number.isInteger(result.revision))return {status,response:{data:result.data,revision:result.revision}};
   const cloudRequest=fetchWithTimeout('/api/data',{credentials:'same-origin'});
   if(!result.user){
     const signed=await fetchWithTimeout('/api/auth',{credentials:'same-origin',cache:'no-store'});
@@ -266,6 +238,11 @@ async function fetchLoginHandoff() {
 }
 function applyLoginHandoff({status,response}) {
   cloudRevision=response.revision;cloudBaseData=JSON.parse(JSON.stringify(response.data));cloudMutationId='';db=normalizeData(response.data);
+  const slug=location.hostname.split('.')[0]||'main';
+  liveSiteLogo=status.siteBranding?.logo||'';
+  liveTenant={name:S().business||'POS',slug,branding:{business:S().business||'POS',tagline:S().tagline||'',accent:S().accent||defaults().settings.accent,logo:S().logoData||liveSiteLogo}};
+  liveSetupRequired=false;liveRegistrationOpen=false;window.tenantCreationOnly=false;
+  const favicon=document.getElementById('site-favicon');if(favicon&&status.siteBranding?.favicon)favicon.href=status.siteBranding.favicon;
   me=status.user;licenseInfo=status.license||null;applyTenantBranding();localStorage.setItem(LS_KEY,JSON.stringify(db));hideProcessing();shell();startCloudPolling();
 }
 async function completeLoginHandoff() {
@@ -338,13 +315,13 @@ function liveAuthScreen(view, opts = {}) {
     const showDomain=d=>{const domain=d.displayDomain||d.subdomain?.split('.').slice(1).join('.')||'';if(domain)$('#tenantDomain').textContent=`.${domain}`;};
     fetch('/api/auth?mode=slug&value=shopzen',{cache:'no-store'}).then(r=>r.json()).then(showDomain).catch(()=>{});
     const slugify=value=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,49).replace(/-+$/g,'');
-    let timer, lastSlug='', checkedAvailable=false, manuallyEdited=false;
-    const checkSlug=async()=>{const slug=slugInput.value.trim().toLowerCase();lastSlug=slug;checkedAvailable=false;if(!/^[a-z0-9][a-z0-9-]{1,48}$/.test(slug)){availability.textContent=slug?'Use 2–49 lowercase letters, numbers, and dashes.':'Enter a business name to create your POS address.';return;}availability.textContent='Checking shop address…';try{const r=await fetch(`/api/auth?mode=slug&value=${encodeURIComponent(slug)}`),d=await r.json();if(slug!==slugInput.value.trim().toLowerCase())return;showDomain(d);const host=d.subdomain||'';checkedAvailable=!!(d.valid&&d.available&&d.subdomain);availability.textContent=!d.subdomain?'This Vercel address cannot host shop subdomains. Configure a custom root domain with wildcard DNS and TLS to enable shop creation.':d.valid?(d.available?`${host} is available`:`${host} is already taken`):'Use 2–49 lowercase letters, numbers, and dashes.';}catch{availability.textContent='Could not check this POS address. It will be checked again when you create the shop.';}};
+    let timer, manuallyEdited=false;
+    const checkSlug=async()=>{const slug=slugInput.value.trim().toLowerCase();if(!/^[a-z0-9][a-z0-9-]{1,48}$/.test(slug)){availability.textContent=slug?'Use 2–49 lowercase letters, numbers, and dashes.':'Enter a business name to create your POS address.';return;}availability.textContent='Checking shop address…';try{const r=await fetch(`/api/auth?mode=slug&value=${encodeURIComponent(slug)}`),d=await r.json();if(slug!==slugInput.value.trim().toLowerCase())return;showDomain(d);const host=d.subdomain||'';availability.textContent=!d.subdomain?'This Vercel address cannot host shop subdomains. Configure a custom root domain with wildcard DNS and TLS to enable shop creation.':d.valid?(d.available?`${host} is available`:`${host} is already taken`):'Use 2–49 lowercase letters, numbers, and dashes.';}catch{availability.textContent='Could not check this POS address. It will be checked again when you create the shop.';}};
     const scheduleCheck=()=>{clearTimeout(timer);timer=setTimeout(checkSlug,250);};
     f.business.addEventListener('input',()=>{if(!manuallyEdited){slugInput.value=slugify(f.business.value);scheduleCheck();}});
     slugInput.addEventListener('input',()=>{manuallyEdited=true;slugInput.value=slugify(slugInput.value);scheduleCheck();});
     f.business.focus();
-    $('#liveRegister').onsubmit = async e => { e.preventDefault(); const btn=e.target.querySelector('button[type=submit]'); if(!e.target.reportValidity())return; if(f.password.value!==f.password2.value)return toast('Passwords do not match','err'); const email=f.email.value.trim().toLowerCase(),slug=slugInput.value.trim().toLowerCase(); if(!/^[a-z0-9][a-z0-9-]{1,48}$/.test(slug))return toast('Enter a valid POS address with at least 2 letters, numbers, or dashes','err');btn.disabled=true; showProcessing('Creating your POS…','Setting up your shop, owner account, cloud data, and web address. This can take a little while.'); try {if(lastSlug!==slug||!checkedAvailable){await checkSlug();if(lastSlug!==slug||!checkedAvailable)throw Error(availability.textContent||'This shop address is unavailable.');}const r=await fetch('/api/auth?mode=register',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({business:f.business.value.trim(),slug,name:f.name.value.trim(),phone:f.phone.value.trim(),email,password:f.password.value})}); const d=await readApiResponse(r,'Shop creation failed'); if(!d.tenantUrl||!d.handoffToken)throw Error('Shop created, but secure sign-in could not be prepared. Contact support.'); showProcessing('Your shop is coming online','We’re waiting for your secure POS address to activate. This page will continue automatically.'); await openNewTenant(d.tenantUrl,d.handoffToken); } catch(err) { hideProcessing(); toast(err.message||'Shop creation failed','err'); btn.disabled=false; } };
+    $('#liveRegister').onsubmit = async e => { e.preventDefault(); const btn=e.target.querySelector('button[type=submit]'); if(!e.target.reportValidity())return; if(f.password.value!==f.password2.value)return toast('Passwords do not match','err'); const email=f.email.value.trim().toLowerCase(),slug=slugInput.value.trim().toLowerCase(); if(!/^[a-z0-9][a-z0-9-]{1,48}$/.test(slug))return toast('Enter a valid POS address with at least 2 letters, numbers, or dashes','err');btn.disabled=true; showProcessing('Creating your POS…','Creating your shop and secure address. Usually just a few seconds.'); try {const r=await fetch('/api/auth?mode=register',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({business:f.business.value.trim(),slug,name:f.name.value.trim(),phone:f.phone.value.trim(),email,password:f.password.value})}); const d=await readApiResponse(r,'Shop creation failed'); if(!d.tenantUrl||!d.handoffToken)throw Error('Shop created, but secure sign-in could not be prepared. Contact support.'); showProcessing('Your shop is coming online','Opening your new POS securely…'); await openNewTenant(d.tenantUrl,d.handoffToken); } catch(err) { hideProcessing(); toast(err.message||'Shop creation failed','err'); btn.disabled=false; } };
   } else if ($('#liveSetup')) {
     $('#liveSetup').elements.business.focus();
     $('#liveSetup').onsubmit = async e => { e.preventDefault(); const f = e.target.elements, btn = e.target.querySelector('button[type=submit]');
@@ -386,25 +363,32 @@ document.addEventListener('keydown', e => {
     // Do not show a sign-in form until this host and any saved session have
     // been checked. In particular, an unknown tenant host must not look valid.
     db = defaults();
-    let hadCache = false;
     // Use this tenant's last local snapshot immediately for a warm start. It
     // remains provisional until the server confirms the session and revision.
     try {
       const cached = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
       if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
         db = normalizeData(cached);
-        hadCache = true;
         applyTheme();
       }
     } catch (_) { db = defaults(); }
     startupScreen();
-    // Start the slow requests immediately and in parallel instead of one after another:
-    //  - arriving from the main-domain sign-in: the handoff + shop data (no need to wait for the status check);
-    //  - returning to a shop used on this device: the shop data, speculatively (ignored if the session turns out to be gone).
-    const hasHandoff = location.search.includes('handoff=');
+    // Start the tenant snapshot request immediately, even on a new device, so
+    // authenticated startup can load it alongside status and session checks.
+    let hasHandoff = location.search.includes('handoff=');
     let handoffPromise = null, dataPromise = null;
     if (hasHandoff) { handoffPromise = fetchLoginHandoff(); handoffPromise.catch(() => {}); }
-    else if (hadCache) { dataPromise = fetchWithTimeout('/api/data',{credentials:'same-origin'}); dataPromise.catch(() => {}); }
+    else { dataPromise = fetchWithTimeout('/api/data',{credentials:'same-origin'}); dataPromise.catch(() => {}); }
+    if (hasHandoff) {
+      try {
+        showProcessing('Signing you in…','Opening your shop securely.');
+        applyLoginHandoff(await handoffPromise);
+        startupReady = true; window.updateUi?.start(); return;
+      } catch (err) {
+        hideProcessing(); cloudLastError = err.message || 'Sign-in could not be completed. Please try again.';
+        hasHandoff = false;
+      }
+    }
     // Web local storage is a cache only; cloud data below is authoritative.
     let status, setup, signed;
     try {
@@ -432,10 +416,6 @@ document.addEventListener('keydown', e => {
     }
     applyTenantBranding();
     licenseInfo=signed.license||setup.license||null;
-    if (hasHandoff) {
-      try { showProcessing('Signing you in…','Opening your shop securely.'); applyLoginHandoff(await handoffPromise); startupReady=true;window.updateUi?.start();return; }
-      catch(err){hideProcessing();cloudLastError=err.message||'Sign-in could not be completed. Please try again.';}
-    }
     if (setup.setupRequired && !signed.authenticated) { liveSetupScreen(); window.updateUi?.start(); return; }
     if (signed.authenticated) {
       const cloud=dataPromise ? await dataPromise : await fetchWithTimeout('/api/data',{credentials:'same-origin'}), response=await readApiResponse(cloud, 'Could not load cloud data');

@@ -51,9 +51,11 @@ async function tenantForRequest(database, req) {
   return database.collection('tenants').findOne({ slug, status: { $nin: ['deleted'] } });
 }
 
-async function license(database, id) {
-  await ensureMain(database);
-  let tenant = await database.collection('tenants').findOne({ _id: id }, { projection: { name: 1, status: 1, expiresAt: 1, trialEndsAt: 1, graceDays: 1, planSnapshot: 1, billing: 1, createdAt: 1 } });
+async function license(database, id, knownTenant = null) {
+  // Legacy user migration is only relevant to the main shop. Tenant shop
+  // logins must never scan or repair users belonging to another tenant.
+  if (id === 'main') await ensureMain(database);
+  let tenant = knownTenant?._id === id ? knownTenant : await database.collection('tenants').findOne({ _id: id }, { projection: { name: 1, status: 1, expiresAt: 1, trialEndsAt: 1, graceDays: 1, planSnapshot: 1, billing: 1, createdAt: 1 } });
   if (!tenant) return { state: 'suspended', tenant: null, daysLeft: 0 };
   tenant = await Billing.ensure(database, tenant);
   const now = Date.now(), due = Billing.dueAt(tenant), until = due ? due.getTime() : null;

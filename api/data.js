@@ -2,6 +2,7 @@
 const { db, describeDbError } = require('./_db');
 const { json, authorized } = require('./_http');
 const { tenantId, license, tenantForRequest } = require('./_tenant');
+const { runAfterResponse } = require('./_background');
 // The 4-second sync probe (?meta=1) only needs to know whether the shop is still allowed to sync, so its licence
 // check may be up to 20 seconds old. Full reads and every save still use a fresh check.
 const licenseCache = new Map();
@@ -16,7 +17,7 @@ async function cachedLicense(database, tid) {
 module.exports = async (req,res) => {
   const s = authorized(req,res); if (!s) return;
   try {
-    // license() already waits for ensureMain(), so it no longer blocks the other reads before they start.
+    // Keep the snapshot, user, and entitlement reads scoped to this tenant.
     const database = await db({ fast: true });
     const tid = tenantId(s), users = database.collection('users'), state = database.collection('pos_state');
     const isGet = req.method === 'GET', metaOnly = isGet && req.query?.meta === '1';
@@ -24,7 +25,7 @@ module.exports = async (req,res) => {
     // sync probe uses ?meta=1, which reads only the revision, not the whole shop.
     const [hostTenant, user, entitlement, doc, userList] = await Promise.all([
       tenantForRequest(database,req),
-      users.findOne({id:s.userId,tenantId:tid,active:true}),
+      users.findOne({id:s.userId,tenantId:tid,active:true},{projection:{_id:0,id:1,name:1,username:1,role:1,active:1,sessionVersion:1}}),
       metaOnly ? cachedLicense(database,tid) : license(database,tid),
       isGet ? state.findOne({_id:tid}, metaOnly ? {projection:{revision:1,updatedAt:1}} : {}) : null,
       isGet && !metaOnly ? users.find({tenantId:tid}, {projection:{_id:0,hash:0,tenantId:0}}).toArray() : null
@@ -34,7 +35,10 @@ module.exports = async (req,res) => {
     if (!user || (s.sessionVersion||0)!==(user.sessionVersion||0)) return json(res,401,{error:'Please sign in again'});
     // lastActiveAt is informational; writing it on every poll was a database write every 2 seconds.
     const lastActive = hostTenant.lastActiveAt ? new Date(hostTenant.lastActiveAt).getTime() : 0;
-    if (Date.now() - lastActive > 300000) await database.collection('tenants').updateOne({_id:tid},{$set:{lastActiveAt:new Date()}});
+    if (Date.now() - lastActive > 300000) {
+      const activity = runAfterResponse(() => database.collection('tenants').updateOne({_id:tid},{$set:{lastActiveAt:new Date()}}));
+      if (!activity.deferred) await activity.promise;
+    }
     if (isGet) {
       if (!doc) return json(res,404,{error:'Shop data is not initialized'});
       if (metaOnly) return json(res,200,{revision:doc.revision||0,updatedAt:doc.updatedAt||null});
