@@ -95,31 +95,24 @@ async function get(database,id){
 async function create(database,actor,req,body){
   const name=String(body.name||'').trim(),slug=String(body.slug||'').trim().toLowerCase(),business=name,username=String(body.username||'').trim().toLowerCase(),ownerName=String(body.ownerName||'').trim(),email=String(body.email||'').trim().toLowerCase();
   if(name.length<2||name.length>120||!/^[a-z0-9][a-z0-9-]{1,48}$/.test(slug)||!/^[a-z0-9._-]{3,40}$/.test(username)||ownerName.length<2||ownerName.length>80||!email.includes('@'))throw fail('Invalid tenant or owner details. Check the shop name, slug (letters, digits, dashes), owner name, username (3+ characters) and email.');
+  if(await database.collection('tenants').findOne({slug}))throw fail('This POS address is already in use',409,'DUPLICATE');
+  let domainRegistration;
+  try{domainRegistration=await registerTenantDomain(slug);}catch(error){throw fail(`Vercel could not activate ${slug}.${String(process.env.POS_ROOT_DOMAIN||'').trim()}: ${String(error.message||'domain registration failed').slice(0,500)}`,error.status||503,error.code||'VERCEL_DOMAIN_FAILED');}
   const id=crypto.randomUUID(),password=tempPassword(),now=new Date(),limit=Math.max(1,Math.min(10000,Number(body.userLimit)||5)),duration=Math.max(1,Math.min(3650,Number(body.trialDays)||14));
   const owner={id:crypto.randomUUID(),tenantId:id,name:ownerName,username,role:'owner',active:true,hash:await hash(password),createdAt:now};
-  const tenant={_id:id,name,slug,status:'trial',planId:String(body.planId||'standard'),planSnapshot:{name:String(body.planName||'Standard').slice(0,80),userLimit:limit,features:Array.isArray(body.features)?body.features.slice(0,50):[]},trialEndsAt:new Date(Date.now()+duration*86400000),graceDays:Math.max(0,Math.min(90,Number(body.graceDays)||7)),contact:{name:ownerName,email,phone:String(body.phone||'').slice(0,40),country:String(body.country||'LK').slice(0,80)},notes:'',flags:{},staffCount:1,createdAt:now,updatedAt:now,createdBy:actor.id};
+  const tenant={_id:id,name,slug,status:'trial',planId:String(body.planId||'standard'),planSnapshot:{name:String(body.planName||'Standard').slice(0,80),userLimit:limit,features:Array.isArray(body.features)?body.features.slice(0,50):[]},trialEndsAt:new Date(Date.now()+duration*86400000),graceDays:Math.max(0,Math.min(90,Number(body.graceDays)||7)),contact:{name:ownerName,email,phone:String(body.phone||'').slice(0,40),country:String(body.country||'LK').slice(0,80)},notes:'',flags:{},domainStatus:{domain:domainRegistration.domain,verified:true,error:null,checkedAt:now},staffCount:1,createdAt:now,updatedAt:now,createdBy:actor.id};
   try{
     await database.collection('tenants').insertOne(tenant);
     await database.collection('users').insertOne(owner);
     await database.collection('pos_state').insertOne({_id:id,data:{v:1,settings:{business,phone:tenant.contact.phone,address:'',currency:'LKR'},categories:[],brands:[],expCats:[],products:[],suppliers:[],customers:[],sales:[],returns:[],purchases:[],expenses:[],payments:[],moves:[],held:[],shifts:[],attendance:[],audit:[],quotations:[],quotationTemplates:[],users:[],counters:{sale:0,pur:0,ret:0,bar:0,sku:0,quote:0}},revision:0,updatedAt:now});
   }catch(e){
     await Promise.allSettled([database.collection('tenants').deleteOne({_id:id}),database.collection('users').deleteOne({tenantId:id}),database.collection('pos_state').deleteOne({_id:id})]);
+    // Keep a successfully registered hostname if MongoDB fails. A retry can
+    // confirm the existing Vercel entry, while deleting it here could race
+    // with a concurrent creation attempt for the same slug.
     if(e.code===11000)throw fail('Username or tenant slug already exists',409,'DUPLICATE');
     throw e;
   }
-  let domainRegistration;
-  try{
-    domainRegistration=await registerTenantDomain(slug);
-    if(domainRegistration.verified===false){
-      const records=(domainRegistration.verification||[]).map(v=>`${v.type} ${v.domain} ${v.value}`).join(' | ');
-      domainRegistration={...domainRegistration,error:`Vercel added the hostname but it is not verified yet.${records?` Add this DNS record: ${records}.`:''} Then click Verify in Vercel > Domains, or run: node scripts/sync-tenant-domains.js --apply --slug ${slug}`};
-    }
-  }catch(e){
-    console.error('Vercel domain registration failed:',e.message);
-    // Only super admins see this response, so Vercel's own message is safe to show.
-    domainRegistration={error:e.code==='VERCEL_DOMAIN_CONFIG'?e.message:`Tenant created, but Vercel did not add the hostname: ${String(e.message||'unknown error').slice(0,400)}`};
-  }
-  try{await database.collection('tenants').updateOne({_id:id},{$set:{domainStatus:{domain:domainRegistration.domain||null,verified:!domainRegistration.error&&domainRegistration.verified!==false,error:domainRegistration.error||domainRegistration.warning||null,checkedAt:new Date()}}});}catch(_){}
   await audit(database,actor,req,'tenant.create','tenant',id,id,`${name} and owner account created`);
   return {tenant:{...tenant,userCount:1},owner:{id:owner.id,name:owner.name,username:owner.username,role:owner.role},temporaryPassword:password,domainRegistration};
 }

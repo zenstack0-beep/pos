@@ -33,7 +33,7 @@ const only = args.includes('--slug') ? String(args[args.indexOf('--slug') + 1] |
       const host = `${tenant.slug}.${String(process.env.POS_ROOT_DOMAIN).trim().toLowerCase()}`;
       if (!apply) { console.log(`- would register ${host}  (${tenant.name})`); continue; }
       try {
-        const r = await registerTenantDomain(tenant.slug, { strict: true });
+        const r = await registerTenantDomain(tenant.slug);
         await database.collection('tenants').updateOne({ _id: tenant._id }, { $set: { domainStatus: { domain: r.domain, verified: r.verified !== false, checkedAt: new Date() } } });
         if (r.verified === false) { bad++; console.log(`! ${host} added but NOT verified yet:`, JSON.stringify(r.verification)); }
         else { ok++; console.log(`✓ ${host}`); }

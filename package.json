@@ -5,6 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "node launch.js",
+    "test": "node --test",
     "license:setup": "node scripts/setup-desktop-license.js",
     "license:prepare": "npm run license:setup && node scripts/sync-desktop-license-key.js",
     "seed:superadmin": "node scripts/seed-superadmin.js",

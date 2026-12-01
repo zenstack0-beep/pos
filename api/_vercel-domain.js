@@ -1,17 +1,8 @@
 'use strict';
 
-// Attaches a shop hostname (<slug>.<POS_ROOT_DOMAIN>) to THIS Vercel project.
-//
-// Credentials are read from (first one found wins):
-//   token     : POS_VERCEL_API_TOKEN    -> VERCEL_API_TOKEN
-//   project   : POS_VERCEL_PROJECT_ID   -> VERCEL_PROJECT_ID   (Vercel also injects this one automatically
-//               for the current project when "Automatically expose System Environment Variables" is on)
-//   team      : POS_VERCEL_TEAM_ID      -> VERCEL_TEAM_ID      (leave empty for a personal/Hobby account)
-//
-// POS_WILDCARD_DOMAIN=true keeps its old meaning (no per-shop call is required), but when API credentials
-// exist the hostname is now ALSO attached on a best-effort basis, so a missing "*.<root>" wildcard on a
-// new Vercel account no longer leaves shops without a domain.
-
+// Adds each tenant hostname to the Vercel project. A configured wildcard DNS
+// record does not add the hostname to the project's Domains list, so this call
+// is required for every tenant when the app promises an explicit project entry.
 const API_TIMEOUT_MS = 7000;
 
 function clean(value) { return String(value || '').trim(); }
@@ -49,71 +40,75 @@ function failure(message, code, status) {
 function describeFailure(status, result) {
   const code = result?.error?.code || result?.code || '';
   const text = result?.error?.message || result?.message || `Vercel domain registration failed (HTTP ${status})`;
-  if (status === 401 || code === 'forbidden' && /token/i.test(text)) {
-    return `${text} - the Vercel API token is not valid for the account that owns this project. Create a new token in the NEW Vercel account and set VERCEL_API_TOKEN.`;
+  if (status === 401) {
+    return `${text} - VERCEL_API_TOKEN is invalid or expired. Set a token for the Vercel account that owns this project.`;
+  }
+  if (status === 403) {
+    return `${text} - check that VERCEL_API_TOKEN can manage project domains and that VERCEL_PROJECT_ID and VERCEL_TEAM_ID identify the same Vercel project/team.`;
   }
   if (status === 404 && /project/i.test(text)) {
-    return `${text} - VERCEL_PROJECT_ID (or VERCEL_TEAM_ID) still points to the OLD Vercel account. Use the project ID / team ID of the NEW project.`;
+    return `${text} - VERCEL_PROJECT_ID or VERCEL_TEAM_ID does not identify the project that owns this domain.`;
   }
   if (/another|other account|not_domain_owner|domain_already_in_use|verification/i.test(`${code} ${text}`)) {
-    return `${text} - the root domain (or this hostname) is still attached to the OLD Vercel account. Add the TXT verification record Vercel shows for the root domain, or remove the hostname from the old project.`;
+    return `${text} - verify that this root domain is assigned to the Vercel account that owns the project.`;
   }
   return text;
+}
+
+function alreadyOnProject(response) {
+  const text = `${response?.result?.error?.code || ''} ${response?.result?.error?.message || response?.result?.message || ''}`;
+  return response?.status === 409 || /already exists|already assigned to a project on this account|already added/i.test(text);
 }
 
 async function attachDomain(domain, creds) {
   const base = `/v9/projects/${encodeURIComponent(creds.projectId)}/domains`;
   const added = await vercelCall('POST', `/v10/projects/${encodeURIComponent(creds.projectId)}/domains`, creds, { name: domain });
   let record = added.ok ? added.result : null;
+  let created = added.ok;
 
-  if (!added.ok) {
-    // Already attached to this project? That is a success. Attached somewhere else? That is a real failure.
-    if (added.status === 409 || /already/i.test(JSON.stringify(added.result))) {
-      const existing = await vercelCall('GET', `${base}/${encodeURIComponent(domain)}`, creds);
-      if (existing.ok) record = existing.result;
+  if (!added.ok && alreadyOnProject(added)) {
+    // Vercel returns 400 when the hostname is already on this project. Treat
+    // that as idempotent only after confirming the project-level record exists.
+    const existing = await vercelCall('GET', `${base}/${encodeURIComponent(domain)}`, creds);
+    if (existing.ok) {
+      record = existing.result;
+      created = false;
     }
-    if (!record) throw failure(describeFailure(added.status, added.result), 'VERCEL_DOMAIN_FAILED', added.status);
+  }
+  if (!record || typeof record !== 'object') {
+    throw failure(describeFailure(added.status, added.result), 'VERCEL_DOMAIN_FAILED', added.status);
   }
 
-  let verified = record.verified !== false;
+  let verified = record.verified === true;
   let verification = Array.isArray(record.verification) ? record.verification : [];
   if (!verified) {
-    // Ask Vercel to re-check ownership (works as soon as the DNS / TXT record is in place).
     const check = await vercelCall('POST', `${base}/${encodeURIComponent(domain)}/verify`, creds).catch(() => null);
     if (check?.ok) {
-      verified = check.result.verified !== false;
-      if (!verified && Array.isArray(check.result.verification)) verification = check.result.verification;
+      verified = check.result?.verified === true;
+      if (Array.isArray(check.result?.verification)) verification = check.result.verification;
     }
   }
-  return { domain, verified, verification: verified ? [] : verification };
+  if (!verified) {
+    const records = verification.map(item => `${item.type} ${item.domain} ${item.value}`).join(' | ');
+    throw failure(`Vercel added ${domain}, but has not verified it${records ? `. Complete the Vercel DNS challenge: ${records}` : '. Check the domain verification status in Vercel.'}`, 'VERCEL_DOMAIN_UNVERIFIED', 409);
+  }
+  return { domain, verified: true, verification: [], created };
 }
 
-// options.strict = true -> always call the API and always throw on failure (used by the repair script).
-async function registerTenantDomain(slug, options = {}) {
+async function registerTenantDomain(slug) {
   const root = rootDomainFromEnv();
-  if (!root || root.endsWith('.vercel.app')) return { skipped: true };
+  if (!root || root.endsWith('.vercel.app')) {
+    throw failure('A custom POS_ROOT_DOMAIN is required for tenant subdomains. A shared .vercel.app hostname cannot provide the tenant wildcard.', 'VERCEL_DOMAIN_CONFIG', 503);
+  }
+  if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(String(slug || ''))) {
+    throw failure('Invalid tenant slug for Vercel domain registration.', 'VERCEL_DOMAIN_CONFIG', 400);
+  }
 
-  const domain = `${slug}.${root}`;
-  const wildcard = clean(process.env.POS_WILDCARD_DOMAIN).toLowerCase() === 'true';
   const creds = credentials();
-  const hasCreds = !!(creds.token && creds.projectId);
-
-  if (wildcard && !options.strict) {
-    if (!hasCreds) return { domain, skipped: true, wildcard: true };
-    // Wildcard is declared, but attach the hostname too in case "*.<root>" is not on this project yet.
-    try {
-      const attached = await attachDomain(domain, creds);
-      return { ...attached, wildcard: true };
-    } catch (error) {
-      console.error(`Optional per-shop domain attach failed for ${domain}:`, error.message);
-      return { domain, skipped: true, wildcard: true, warning: error.message };
-    }
+  if (!creds.token || !creds.projectId) {
+    throw failure('Automatic domain setup is not configured. Set VERCEL_API_TOKEN and VERCEL_PROJECT_ID (and VERCEL_TEAM_ID for a team project) in the Production environment.', 'VERCEL_DOMAIN_CONFIG', 503);
   }
-
-  if (!hasCreds) {
-    throw failure('Automatic domain setup is not configured. Add VERCEL_API_TOKEN (and VERCEL_PROJECT_ID / VERCEL_TEAM_ID if needed) to the Vercel project.', 'VERCEL_DOMAIN_CONFIG');
-  }
-  return attachDomain(domain, creds);
+  return attachDomain(`${slug}.${root}`, creds);
 }
 
 module.exports = { registerTenantDomain };

@@ -136,32 +136,34 @@ module.exports = async (req,res) => {
       if (shopName.length<2 || shopName.length>120 || !/^[\p{L}\p{N}][\p{L}\p{N} .,'&()_-]*$/u.test(shopName) || !/^[a-z0-9][a-z0-9-]{1,48}$/.test(slug) || ownerName.length<2 || ownerName.length>80 || !/^[\p{L}][\p{L} .'-]*$/u.test(ownerName) || phone.length<5 || phone.length>40 || !/^[+0-9() .-]+$/.test(phone) || phone.replace(/\D/g,'').length<5 || email.length>254 || !/^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+$/i.test(email) || String(password || '').length < 10 || String(password).length > 200) return json(res,400,{error:'Enter valid business, POS address, owner name, contact number, email address, and password details'});
       if (await database.collection('tenants').findOne({slug})) return json(res,409,{error:`${slug}.${configuredRoot} is already taken`});
       if (await users.findOne({email})) return json(res,409,{error:'This email already has a POS account. Sign in with your email to open your existing shop.' ,code:'EMAIL_IN_USE'});
+      let domainRegistration;
+      try {
+        domainRegistration=await registerTenantDomain(slug);
+        const expectedDomain=`${slug}.${configuredRoot}`.toLowerCase();
+        if(domainRegistration.domain!==expectedDomain)throw Object.assign(new Error(`POS_ROOT_DOMAIN does not match the requested shop address ${expectedDomain}.`),{code:'VERCEL_DOMAIN_CONFIG',status:503});
+      } catch(error) {
+        console.error('Vercel domain registration failed:',error.message);
+        return json(res,503,{error:error.code==='VERCEL_DOMAIN_CONFIG'
+          ? 'Your shop could not be opened because automatic domain setup is not configured correctly. Contact support.'
+          : 'Your shop address could not be activated. Please try again or contact support.'});
+      }
       const id=crypto.randomUUID(),now=new Date(), owner={id:crypto.randomUUID(),tenantId:id,name:ownerName,username:email,email,role:'owner',active:true,hash:await hash(String(password)),createdAt:now};
-      const tenant={_id:id,name:shopName,slug,status:'trial',planSnapshot:{name:'24-hour trial',userLimit:5,features:[]},trialEndsAt:new Date(now.getTime()+86400000),graceDays:0,staffCount:1,contact:{name:ownerName,email,phone},flags:{},createdAt:now,updatedAt:now};
+      const tenant={_id:id,name:shopName,slug,status:'trial',planSnapshot:{name:'24-hour trial',userLimit:5,features:[]},trialEndsAt:new Date(now.getTime()+86400000),graceDays:0,staffCount:1,contact:{name:ownerName,email,phone},flags:{},domainStatus:{domain:domainRegistration.domain,verified:true,error:null,checkedAt:now},createdAt:now,updatedAt:now};
+      const handoffToken=crypto.randomBytes(32).toString('base64url'),handoffHash=crypto.createHash('sha256').update(handoffToken).digest('hex');
       try {
         await database.collection('tenants').insertOne(tenant);
         await users.insertOne(owner);
         await database.collection('pos_state').insertOne({_id:id,data:{v:1,settings:{business:shopName,phone,address:'',currency:'LKR'},categories:[],brands:[],expCats:[],products:[],suppliers:[],customers:[],sales:[],returns:[],purchases:[],expenses:[],payments:[],moves:[],held:[],shifts:[],attendance:[],audit:[],quotations:[],users:[],counters:{sale:0,pur:0,ret:0,bar:0,sku:0,quote:0}},revision:0,updatedAt:now});
-      } catch(error) { await Promise.allSettled([database.collection('tenants').deleteOne({_id:id}),users.deleteOne({tenantId:id}),database.collection('pos_state').deleteOne({_id:id})]); if(error.code===11000)return json(res,409,{error:'That username or POS address is already in use'}); throw error; }
-      const handoffToken=crypto.randomBytes(32).toString('base64url'),handoffHash=crypto.createHash('sha256').update(handoffToken).digest('hex');
-      await database.collection('login_handoffs').insertOne({_id:handoffHash,userId:owner.id,tenantId:id,sessionVersion:owner.sessionVersion||0,expiresAt:new Date(Date.now()+10*60*1000),createdAt:new Date()});
-      const root=configuredRoot;
-      // Attach the hostname before returning a URL to the browser. Otherwise
-      // the first visit can arrive before Vercel knows which project serves it.
-      try {
-        await registerTenantDomain(slug);
-      } catch (error) {
-        console.error('Vercel domain registration failed:',error.message);
-        await Promise.allSettled([
-          database.collection('tenants').deleteOne({_id:id}),
-          users.deleteOne({tenantId:id}),
-          database.collection('pos_state').deleteOne({_id:id}),
-          database.collection('login_handoffs').deleteOne({_id:handoffHash})
-        ]);
-        return json(res,503,{error:error.code==='VERCEL_DOMAIN_CONFIG'
-          ? 'Your shop could not be opened because automatic domain setup is not configured. Contact support.'
-          : 'Your shop address could not be activated. Please try again or contact support.'});
+        await database.collection('login_handoffs').insertOne({_id:handoffHash,userId:owner.id,tenantId:id,sessionVersion:owner.sessionVersion||0,expiresAt:new Date(Date.now()+10*60*1000),createdAt:new Date()});
+      } catch(error) {
+        await Promise.allSettled([database.collection('tenants').deleteOne({_id:id}),users.deleteOne({tenantId:id}),database.collection('pos_state').deleteOne({_id:id}),database.collection('login_handoffs').deleteOne({_id:handoffHash})]);
+        // Preserve the verified Vercel entry after a database failure. A
+        // retry can confirm and reuse it; deleting it here could race with
+        // another signup that has already attached the same hostname.
+        if(error.code===11000)return json(res,409,{error:'That username or POS address is already in use'});
+        throw error;
       }
+      const root=configuredRoot;
       // SMS notifications are best effort and apply only to public online registration.
       try {
         const sms=await database.collection('superadmin_settings').findOne({_id:'global'});
