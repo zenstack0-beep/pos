@@ -90,10 +90,19 @@ async function invokePublicRegistration(t, vercelStatus, vercelBody) {
   const handler = require('../api/auth');
   const originalFetch = global.fetch;
   global.fetch = async (url, options) => {
-    events.push('vercel:domain');
-    assert.equal(new URL(url).pathname, '/v10/projects/project-test/domains');
-    assert.equal(JSON.parse(options.body).name, 'new-shop.pos.example.test');
-    return fakeResponse(vercelStatus, vercelBody);
+    const parsed = new URL(url), path = decodeURIComponent(parsed.pathname);
+    if (options.method === 'GET') {
+      events.push('vercel:wildcard');
+      assert.equal(path, '/v9/projects/project-test/domains/*.pos.example.test');
+      return fakeResponse(200, { name: '*.pos.example.test', verified: true });
+    }
+    if (path === '/v10/projects/project-test/domains') {
+      events.push('vercel:domain');
+      assert.equal(JSON.parse(options.body).name, 'new-shop.pos.example.test');
+      return fakeResponse(vercelStatus, vercelBody);
+    }
+    if (path.endsWith('/verify')) return fakeResponse(200, { verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'verification-value' }] });
+    throw new Error(`Unexpected Vercel request: ${options.method} ${path}`);
   };
   t.after(() => {
     global.fetch = originalFetch;
@@ -122,7 +131,28 @@ async function invokePublicRegistration(t, vercelStatus, vercelBody) {
   return { res, rows, events };
 }
 
-test('wildcard mode does not silently skip explicit Vercel domain registration', async t => {
+test('a verified wildcard covers an exact host that Vercel leaves pending TXT verification', async t => {
+  const restore = setEnv({ POS_ROOT_DOMAIN: 'pos.example.test', VERCEL_API_TOKEN: 'test-token', VERCEL_PROJECT_ID: 'project-test' });
+  const originalFetch = global.fetch;
+  const requests = [];
+  global.fetch = async (url, options) => {
+    const parsed = new URL(url), path = decodeURIComponent(parsed.pathname);
+    requests.push({ path, method: options.method });
+    if (options.method === 'GET') return fakeResponse(200, { name: '*.pos.example.test', verified: true });
+    if (path === '/v10/projects/project-test/domains') return fakeResponse(200, { name: 'new-shop.pos.example.test', verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'txt-proof' }] });
+    return fakeResponse(200, { verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'txt-proof' }] });
+  };
+  t.after(() => { restore(); global.fetch = originalFetch; });
+  const result = await registerTenantDomain('new-shop');
+  assert.equal(result.domain, 'new-shop.pos.example.test');
+  assert.equal(result.verified, true);
+  assert.equal(result.wildcard, true);
+  assert.equal(result.wildcardDomain, '*.pos.example.test');
+  assert.equal(result.explicitVerified, false);
+  assert.deepEqual(requests.map(r => r.method), ['GET', 'POST', 'POST']);
+});
+
+test('domain registration still requires credentials when no Vercel API is configured', async t => {
   const restore = setEnv({ POS_ROOT_DOMAIN: 'pos.example.test', POS_WILDCARD_DOMAIN: 'true' });
   t.after(restore);
   await assert.rejects(registerTenantDomain('new-shop'), error => error.code === 'VERCEL_DOMAIN_CONFIG');
@@ -139,8 +169,11 @@ test('tenant creation stores the confirmed hostname in the tenant record', async
   const originalFetch = global.fetch;
   const requests = [];
   global.fetch = async (url, options) => {
-    requests.push({ url: new URL(url), options });
-    return fakeResponse(200, { name: 'new-shop.pos.example.test', verified: true });
+    const parsed = new URL(url), path = decodeURIComponent(parsed.pathname);
+    requests.push({ url: parsed, options });
+    if (options.method === 'GET') return fakeResponse(404, { error: { code: 'not_found', message: 'Domain not found' } });
+    if (path === '/v10/projects/project-test/domains') return fakeResponse(200, { name: 'new-shop.pos.example.test', verified: true });
+    throw new Error(`Unexpected Vercel request: ${options.method} ${path}`);
   };
   t.after(() => { restore(); global.fetch = originalFetch; });
 
@@ -149,12 +182,15 @@ test('tenant creation stores the confirmed hostname in the tenant record', async
     name: 'New Shop', slug: 'new-shop', username: 'owner1', ownerName: 'Shop Owner', email: 'owner@example.test'
   });
 
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].options.method, 'POST');
-  assert.equal(requests[0].url.pathname, '/v10/projects/project-test/domains');
-  assert.deepEqual(JSON.parse(requests[0].options.body), { name: 'new-shop.pos.example.test' });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].options.method, 'GET');
+  assert.equal(decodeURIComponent(requests[0].url.pathname), '/v9/projects/project-test/domains/*.pos.example.test');
+  assert.equal(requests[1].options.method, 'POST');
+  assert.equal(requests[1].url.pathname, '/v10/projects/project-test/domains');
+  assert.deepEqual(JSON.parse(requests[1].options.body), { name: 'new-shop.pos.example.test' });
   assert.equal(database.rows.tenants[0].domainStatus.domain, 'new-shop.pos.example.test');
   assert.equal(database.rows.tenants[0].domainStatus.verified, true);
+  assert.equal(database.rows.tenants[0].domainStatus.wildcard, false);
   assert.equal(result.domainRegistration.domain, database.rows.tenants[0].domainStatus.domain);
 });
 
@@ -177,16 +213,18 @@ test('tenant creation leaves MongoDB untouched when Vercel rejects the token', a
   assert.deepEqual(database.rows.tenants, []);
 });
 
-test('public POS signup returns a live tenant URL only after Vercel confirms its domain', async t => {
+test('public POS signup returns a tenant URL when its verified wildcard covers the hostname', async t => {
   const restore = setEnv({ POS_ROOT_DOMAIN: 'pos.example.test', VERCEL_API_TOKEN: 'test-token', VERCEL_PROJECT_ID: 'project-test' });
   t.after(restore);
-  const { res, rows, events } = await invokePublicRegistration(t, 200, { name: 'new-shop.pos.example.test', verified: true });
+  const { res, rows, events } = await invokePublicRegistration(t, 200, { name: 'new-shop.pos.example.test', verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'verification-value' }] });
   const result = JSON.parse(res.body);
   assert.equal(res.statusCode, 201);
   assert.equal(result.tenantUrl, 'https://new-shop.pos.example.test');
-  assert.deepEqual(events.slice(0, 2), ['vercel:domain', 'tenants:insert']);
+  assert.deepEqual(events.slice(0, 3), ['vercel:wildcard', 'vercel:domain', 'tenants:insert']);
   assert.equal(rows.tenants[0].domainStatus.domain, result.tenantUrl.slice('https://'.length));
   assert.equal(rows.tenants[0].domainStatus.verified, true);
+  assert.equal(rows.tenants[0].domainStatus.wildcard, true);
+  assert.equal(rows.tenants[0].domainStatus.explicitDomainVerified, false);
 });
 
 test('public POS signup does not create a tenant when Vercel rejects domain registration', async t => {
@@ -204,7 +242,9 @@ test('already-attached domains are confirmed from the project before succeeding'
   const originalFetch = global.fetch;
   const methods = [];
   global.fetch = async (url, options) => {
-    methods.push({ url: new URL(url), method: options.method });
+    const parsed = new URL(url), path = decodeURIComponent(parsed.pathname);
+    methods.push({ url: parsed, method: options.method, path });
+    if (options.method === 'GET' && path.endsWith('/*.pos.example.test')) return fakeResponse(404, { error: { message: 'Domain not found' } });
     if (options.method === 'POST') return fakeResponse(400, { error: { message: 'The domain already exists' } });
     return fakeResponse(200, { name: 'new-shop.pos.example.test', verified: true });
   };
@@ -213,16 +253,19 @@ test('already-attached domains are confirmed from the project before succeeding'
   const result = await registerTenantDomain('new-shop');
   assert.equal(result.verified, true);
   assert.equal(result.created, false);
-  assert.deepEqual(methods.map(item => item.method), ['POST', 'GET']);
-  assert.equal(methods[1].url.pathname, '/v9/projects/project-test/domains/new-shop.pos.example.test');
+  assert.deepEqual(methods.map(item => item.method), ['GET', 'POST', 'GET']);
+  assert.equal(methods[2].path, '/v9/projects/project-test/domains/new-shop.pos.example.test');
 });
 
 test('an unverified Vercel hostname blocks tenant creation', async t => {
   const restore = setEnv({ POS_ROOT_DOMAIN: 'pos.example.test', VERCEL_API_TOKEN: 'test-token', VERCEL_PROJECT_ID: 'project-test' });
   const originalFetch = global.fetch;
-  global.fetch = async (url, options) => options.method === 'POST'
-    ? fakeResponse(200, { name: 'new-shop.pos.example.test', verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'verification-value' }] })
-    : fakeResponse(200, { verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'verification-value' }] });
+  global.fetch = async (url, options) => {
+    const path = decodeURIComponent(new URL(url).pathname);
+    if (options.method === 'GET' && path.endsWith('/*.pos.example.test')) return fakeResponse(404, { error: { message: 'Domain not found' } });
+    if (path === '/v10/projects/project-test/domains') return fakeResponse(200, { name: 'new-shop.pos.example.test', verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'verification-value' }] });
+    return fakeResponse(200, { verified: false, verification: [{ type: 'TXT', domain: '_vercel.pos.example.test', value: 'verification-value' }] });
+  };
   t.after(() => { restore(); global.fetch = originalFetch; });
 
   await assert.rejects(registerTenantDomain('new-shop'), error => error.code === 'VERCEL_DOMAIN_UNVERIFIED' && /TXT/.test(error.message));

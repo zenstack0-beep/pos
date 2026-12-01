@@ -1,8 +1,8 @@
 'use strict';
 
-// Adds each tenant hostname to the Vercel project. A configured wildcard DNS
-// record does not add the hostname to the project's Domains list, so this call
-// is required for every tenant when the app promises an explicit project entry.
+// Adds each tenant hostname to the Vercel project. If Vercel requires a
+// per-host ownership TXT challenge, a verified project wildcard still routes
+// the tenant hostname and provides its TLS certificate.
 const API_TIMEOUT_MS = 7000;
 
 function clean(value) { return String(value || '').trim(); }
@@ -60,7 +60,7 @@ function alreadyOnProject(response) {
   return response?.status === 409 || /already exists|already assigned to a project on this account|already added/i.test(text);
 }
 
-async function attachDomain(domain, creds) {
+async function attachDomain(domain, creds, wildcardDomain = null) {
   const base = `/v9/projects/${encodeURIComponent(creds.projectId)}/domains`;
   const added = await vercelCall('POST', `/v10/projects/${encodeURIComponent(creds.projectId)}/domains`, creds, { name: domain });
   let record = added.ok ? added.result : null;
@@ -89,10 +89,25 @@ async function attachDomain(domain, creds) {
     }
   }
   if (!verified) {
+    if (wildcardDomain) {
+      return { domain, verified: true, explicitVerified: false, wildcard: true, wildcardDomain, verification: [], created };
+    }
     const records = verification.map(item => `${item.type} ${item.domain} ${item.value}`).join(' | ');
     throw failure(`Vercel added ${domain}, but has not verified it${records ? `. Complete the Vercel DNS challenge: ${records}` : '. Check the domain verification status in Vercel.'}`, 'VERCEL_DOMAIN_UNVERIFIED', 409);
   }
-  return { domain, verified: true, verification: [], created };
+  return { domain, verified: true, explicitVerified: true, wildcard: false, wildcardDomain: null, verification: [], created };
+}
+
+async function verifiedWildcardDomain(root, creds) {
+  const wildcardDomain = `*.${root}`;
+  const path = `/v9/projects/${encodeURIComponent(creds.projectId)}/domains/${encodeURIComponent(wildcardDomain)}`;
+  const existing = await vercelCall('GET', path, creds);
+  if (existing.ok && existing.result?.verified === true) return wildcardDomain;
+  if (existing.status === 404) return null;
+  if (!existing.ok) {
+    throw failure(describeFailure(existing.status, existing.result), 'VERCEL_DOMAIN_FAILED', existing.status);
+  }
+  return null;
 }
 
 async function registerTenantDomain(slug) {
@@ -108,7 +123,9 @@ async function registerTenantDomain(slug) {
   if (!creds.token || !creds.projectId) {
     throw failure('Automatic domain setup is not configured. Set VERCEL_API_TOKEN and VERCEL_PROJECT_ID (and VERCEL_TEAM_ID for a team project) in the Production environment.', 'VERCEL_DOMAIN_CONFIG', 503);
   }
-  return attachDomain(`${slug}.${root}`, creds);
+  const wildcardDomain = await verifiedWildcardDomain(root, creds);
+  const domain = `${slug}.${root}`;
+  return attachDomain(domain, creds, wildcardDomain);
 }
 
 module.exports = { registerTenantDomain };

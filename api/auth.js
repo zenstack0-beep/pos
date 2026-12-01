@@ -148,7 +148,7 @@ module.exports = async (req,res) => {
           : 'Your shop address could not be activated. Please try again or contact support.'});
       }
       const id=crypto.randomUUID(),now=new Date(), owner={id:crypto.randomUUID(),tenantId:id,name:ownerName,username:email,email,role:'owner',active:true,hash:await hash(String(password)),createdAt:now};
-      const tenant={_id:id,name:shopName,slug,status:'trial',planSnapshot:{name:'24-hour trial',userLimit:5,features:[]},trialEndsAt:new Date(now.getTime()+86400000),graceDays:0,staffCount:1,contact:{name:ownerName,email,phone},flags:{},domainStatus:{domain:domainRegistration.domain,verified:true,error:null,checkedAt:now},createdAt:now,updatedAt:now};
+      const tenant={_id:id,name:shopName,slug,status:'trial',planSnapshot:{name:'24-hour trial',userLimit:5,features:[]},trialEndsAt:new Date(now.getTime()+86400000),graceDays:0,staffCount:1,contact:{name:ownerName,email,phone},flags:{},domainStatus:{domain:domainRegistration.domain,verified:domainRegistration.verified,error:null,wildcard:!!domainRegistration.wildcard,wildcardDomain:domainRegistration.wildcardDomain||null,explicitDomainVerified:domainRegistration.explicitVerified!==false,checkedAt:now},createdAt:now,updatedAt:now};
       const handoffToken=crypto.randomBytes(32).toString('base64url'),handoffHash=crypto.createHash('sha256').update(handoffToken).digest('hex');
       try {
         await database.collection('tenants').insertOne(tenant);
