@@ -6,7 +6,8 @@ const partyFields = (c = {}, isSup) => [{ k: 'name', l: isSup ? 'Company name' :
   isSup ? { k: 'terms', l: 'Payment terms', v: c.terms } : { k: 'type', l: 'Type', t: 'select', o: ['Retail', 'Wholesale'], v: c.type }, { k: 'limit', l: 'Credit limit (0 = none)', t: 'number', v: c.limit ?? 0 }, ...(c.id ? [] : [{ k: 'balance', l: 'Opening balance', t: 'number', v: 0 }]), { k: 'address', l: 'Address', v: c.address, cls: 'full' }, { k: 'notes', l: 'Notes', t: 'textarea', v: c.notes, cls: 'full' }];
 let supq = '';
 P.suppliers = () => {
-  const bal = db.suppliers.reduce((a, s) => a + Math.max(s.balance || 0, 0), 0), mo = db.purchases.filter(p => p.day >= monthStart()).reduce((a, p) => a + p.total, 0), tdy = db.purchases.filter(p => p.day === ymd()).reduce((a, p) => a + p.total, 0);
+  const activePurchases = db.purchases.filter(p => p.status !== 'void' && !p.void);
+  const bal = db.suppliers.reduce((a, s) => a + Math.max(s.balance || 0, 0), 0), mo = activePurchases.filter(p => p.day >= monthStart()).reduce((a, p) => a + p.total, 0), tdy = activePurchases.filter(p => p.day === ymd()).reduce((a, p) => a + p.total, 0);
   view(`${hdr('Suppliers', '<button class="btn" data-act="supCSV">Export CSV</button><button class="btn btn-p" data-act="newSup">+ New supplier</button>')}<div class="cards"><div class="card stat"><small>Suppliers</small><b>${db.suppliers.filter(s => s.active !== false).length}</b></div><div class="card stat"><small>Purchases today</small><b>${money(tdy)}</b></div><div class="card stat"><small>Purchases this month</small><b>${money(mo)}</b></div><div class="card stat acc"><small>Outstanding balances</small><b>${money(bal)}</b></div></div><div class="filters"><input data-in="supq" placeholder="Search…" style="width:300px"></div><div id="list"></div>`); drawSup();
 };
 function drawSup() { const q = supq.toLowerCase();
@@ -17,7 +18,7 @@ A.editSup = id => { const s = sup(id); formModal('Edit supplier', partyFields(s,
 A.archSup = id => { sup(id).active = false; save(); P.suppliers(); };
 A.paySup = id => { const s = sup(id); formModal('Pay supplier – ' + s.name, [{ k: 'amount', l: 'Amount', t: 'number', v: Math.max(s.balance, 0), req: 1 }, { k: 'method', l: 'Method', t: 'select', o: methods() }, { k: 'note', l: 'Reference / note' }], v => {
   if (v.amount <= 0) return 'Invalid amount'; s.balance = r2(s.balance - v.amount); db.payments.push({ id: uid(), type: 'supplier', party: id, amount: v.amount, method: v.method, note: v.note, at: nowISO(), day: ymd(), user: me.name }); log('supplier payment', s.name + ' ' + v.amount); save(); P.suppliers(); }, 'Record payment'); };
-A.stmtSup = id => { const s = sup(id), rows = [...db.purchases.filter(p => p.supplier === id).map(p => ({ at: p.at, d: `Purchase ${p.no} ${p.invoice || ''}`, dr: p.total, cr: 0 })), ...db.payments.filter(p => p.type === 'supplier' && p.party === id).map(p => ({ at: p.at, d: 'Payment ' + p.method, dr: 0, cr: p.amount }))].sort((a, b) => a.at.localeCompare(b.at));
+A.stmtSup = id => { const s = sup(id), rows = [...db.purchases.filter(p => p.supplier === id && p.status !== 'void' && !p.void).map(p => ({ at: p.at, d: `Purchase ${p.no} ${p.invoice || ''}`, dr: p.total, cr: 0 })), ...db.payments.filter(p => p.type === 'supplier' && p.party === id).map(p => ({ at: p.at, d: 'Payment ' + p.method, dr: 0, cr: p.amount }))].sort((a, b) => a.at.localeCompare(b.at));
   modal('Statement – ' + s.name, tbl(['Date', 'Details', '>Purchases', '>Paid'], rows.map(r => `<tr><td>${dt(r.at)}</td><td>${esc(r.d)}</td><td class="r">${r.dr ? money(r.dr) : ''}</td><td class="r">${r.cr ? money(r.cr) : ''}</td></tr>`)) + `<p class="b">Balance owed: ${money(s.balance)}</p>`, `<button class="btn btn-p" data-act="printStmt" data-id="${id}">Print</button>`, true); };
 A.printStmt = (id, el) => printHTML(`<h2>${esc(S().business)}</h2>` + el.closest('.modal').querySelector('.mb').innerHTML, 'table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ccc;padding:4px;text-align:left}.r{text-align:right}');
 A.supCSV = () => download('suppliers.csv', toCSV([['Name', 'Phone', 'Email', 'Balance'], ...db.suppliers.map(s => [s.name, s.phone, s.email, s.balance])]));
@@ -26,7 +27,7 @@ A.supCSV = () => download('suppliers.csv', toCSV([['Name', 'Phone', 'Email', 'Ba
 let pnew = null;
 P.purchases = () => {
   if (pnew) return drawPurchaseForm();
-  view(`${hdr('Purchases & Goods Receiving', '<button class="btn btn-p" data-act="newPur">+ New purchase / receive stock</button>')}${tbl(['No', 'Date', 'Supplier', 'Invoice', '>Total', '>Paid', ''], db.purchases.slice().reverse().slice(0, 200).map(p => `<tr><td><b>${esc(p.no)}</b></td><td>${dt(p.at)}</td><td>${esc(sup(p.supplier)?.name || '-')}</td><td>${esc(p.invoice || '')}</td><td class="r">${money(p.total)}</td><td class="r">${money(p.paid)}</td><td class="r"><button class="btn btn-s" data-act="viewPur" data-id="${p.id}">View</button></td></tr>`))}`);
+  view(`${hdr('Purchases & Goods Receiving', '<button class="btn btn-p" data-act="newPur">+ New purchase / receive stock</button>')}${tbl(['No', 'Date', 'Supplier', 'Invoice', '>Total', '>Paid', ''], db.purchases.slice().reverse().slice(0, 200).map(p => { const voided = p.status === 'void' || p.void; return `<tr style="${voided ? 'opacity:.5;text-decoration:line-through' : ''}"><td><b>${esc(p.no)}</b>${voided ? ' <span class="badge b-bad">VOID</span>' : ''}</td><td>${dt(p.at)}</td><td>${esc(sup(p.supplier)?.name || '-')}</td><td>${esc(p.invoice || '')}</td><td class="r">${money(p.total)}</td><td class="r">${money(p.paid)}</td><td class="r"><button class="btn btn-s" data-act="viewPur" data-id="${p.id}">View</button></td></tr>`; }))}`);
 };
 A.newPur = () => { pnew = { supplier: '', invoice: '', freight: 0, discount: 0, paid: '', method: 'Cash', lines: [] }; P.purchases(); };
 function purTotal() { return r2(pnew.lines.reduce((a, l) => a + l.qty * l.cost, 0) + num(pnew.freight) - num(pnew.discount)); }
@@ -60,7 +61,53 @@ A.savePur = () => {
   if (paid > 0) db.payments.push({ id: uid(), type: 'supplier', party: pnew.supplier, amount: paid, method: pnew.method, note: no, at: nowISO(), day: ymd(), user: me.name });
   log('purchase', no + ' ' + money(total)); save(); pnew = null; toast('Stock received: ' + no); P.purchases();
 };
-A.viewPur = id => { const p = db.purchases.find(x => x.id === id); modal('Purchase ' + p.no, `<p>${esc(sup(p.supplier)?.name || '')} · ${dt(p.at)} · Invoice ${esc(p.invoice || '-')}</p>` + tbl(['Item', '>Qty', '>Cost / unit'], p.lines.map(l => `<tr><td>${esc(l.name)}${l.imeis.length ? `<br><small>${esc(l.imeis.join(', '))}</small>` : ''}</td><td class="r">${l.qty} ${l.unit || 'each'}</td><td class="r">${money(l.cost)}</td></tr>`)) + `<p class="b">Total ${money(p.total)} · Paid ${money(p.paid)}</p>`, `<button class="btn btn-p" data-act="printStmt">Print</button>`, true); };
+
+A.viewPur = id => {
+  const p = db.purchases.find(x => x.id === id); if (!p) return;
+  const voided = p.status === 'void' || p.void;
+  modal('Purchase ' + p.no + (voided ? ' · VOID' : ''), `<p>${esc(sup(p.supplier)?.name || '')} · ${dt(p.at)} · Invoice ${esc(p.invoice || '-')}</p>` + tbl(['Item', '>Qty', '>Cost / unit'], p.lines.map(l => `<tr><td>${esc(l.name)}${l.imeis?.length ? `<br><small class="mut">${esc(l.imeis.join(', '))}</small>` : ''}</td><td class="r">${l.qty} ${l.unit || 'each'}</td><td class="r">${money(l.cost)}</td></tr>`)) + `<p class="b">Total ${money(p.total)} · Paid ${money(p.paid)}</p>${voided ? `<p class="badge b-bad">Voided by ${esc(p.voidBy || 'admin')} · ${dt(p.voidAt || p.at)}</p><p>${esc(p.voidReason || '')}</p>` : ''}`, `<button class="btn btn-p" data-act="printStmt">Print</button>${!voided && me?.role === 'owner' ? `<button class="btn btn-d" data-act="voidPur" data-id="${p.id}">Void purchase</button>` : ''}`, true);
+};
+A.voidPur = async id => {
+  if (me?.role !== 'owner') return toast('Only an owner/admin can void a purchase', 'err');
+  const purchase = db.purchases.find(x => x.id === id);
+  if (!purchase || purchase.status === 'void' || purchase.void) return toast('Purchase is missing or already void', 'err');
+  if (!Array.isArray(purchase.lines) || !purchase.lines.length) return toast('Cannot void: purchase items are missing', 'err');
+  if (!(await confirmDlg(`Void purchase ${purchase.no}? Its remaining stock will be removed and its supplier balance reversed. Any amount already paid will remain as supplier credit. This cannot be undone.`))) return;
+
+  const stockByProduct = new Map(), devicesToVoid = [];
+  for (const line of purchase.lines || []) {
+    const product = prod(line.pid), qty = num(line.qty);
+    if (!product || !Number.isFinite(qty) || qty <= 0) return toast(`Cannot verify stock for ${line.name || 'a purchase item'}`, 'err');
+    if (product.tracked && !Array.isArray(product.devs)) return toast(`Cannot verify serialized stock for ${line.name}`, 'err');
+    const imeis = Array.isArray(line.imeis) ? line.imeis.filter(Boolean).map(String) : [];
+    if (imeis.length) {
+      for (const imei of imeis) {
+        const device = (product.devs || []).find(d => d.imei === imei);
+        if (!device || device.status !== 'in' || (device.purchase && device.purchase !== purchase.no) || devicesToVoid.some(x => x.device === device)) return toast(`Cannot void: device ${imei} has been sold, removed or assigned to another purchase`, 'err');
+        devicesToVoid.push({ product, device, imei });
+      }
+      if (Math.abs(imeis.length - qty) > 0.000001) return toast(`Cannot verify serialized quantity for ${line.name}`, 'err');
+    } else {
+      if (product.tracked) return toast(`Cannot verify serialized stock for ${line.name}`, 'err');
+      stockByProduct.set(product.id, (stockByProduct.get(product.id) || 0) + qty);
+    }
+  }
+  for (const [pid, qty] of stockByProduct) {
+    const product = prod(pid);
+    if (num(product.stock) + 0.000001 < qty) return toast(`Cannot void: only ${num(product.stock)} ${measureUnit(product)} of ${product.name} remain in stock`, 'err');
+  }
+
+  for (const [pid, qty] of stockByProduct) {
+    const product = prod(pid); product.stock = Math.round((num(product.stock) - qty) * 1000000) / 1000000; move(product, -qty, 'purchase-void', purchase.no, 'Purchase void');
+  }
+  for (const { product, device, imei } of devicesToVoid) {
+    device.status = 'written-off'; device.voidPurchase = purchase.no; device.voidAt = nowISO(); device.voidBy = me.name; recount(product); move(product, -1, 'purchase-void', purchase.no, `Serialized device ${imei} removed`);
+  }
+  const supplier = sup(purchase.supplier), total = Math.max(0, r2(num(purchase.total)));
+  if (supplier && total) supplier.balance = r2(num(supplier.balance) - total);
+  purchase.status = 'void'; purchase.void = true; purchase.voidAt = nowISO(); purchase.voidBy = me.name; purchase.voidReason = 'Voided by owner/admin';
+  log('purchase void', `${purchase.no} · ${money(purchase.total)} · ${purchase.voidReason}`); save(); closeTop(); P.purchases(); toast('Purchase voided; remaining stock and supplier balance reversed');
+};
 
 /* ================= CUSTOMERS ================= */
 let cq = '';

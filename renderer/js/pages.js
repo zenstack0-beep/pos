@@ -70,6 +70,41 @@ function posTotals() {
   const tax = r2(charges.reduce((sum, c) => sum + c.amount, 0));
   return { gross: r2(gross), lineDisc: r2(ld), billDisc: bd, tax, charges, total: r2(base + tax), itemsNet: r2(after) };
 }
+function saleUnitFloor(item, product, customer = ps.cust ? cust(ps.cust) : null) {
+  const cost = Math.max(0, num(product?.cost));
+  const floor = Math.max(cost, num(product?.minPrice), 0) || Math.max(0, num(product?.price));
+  const wholesale = num(product?.wholesale);
+  // A configured wholesale tier remains valid when it is below the retail
+  // minimum, but it cannot be discounted further or sold below cost.
+  if (customer?.type === 'Wholesale' && wholesale > 0 && wholesale >= cost && wholesale < floor && Math.abs(num(item.price) - wholesale) < 0.005) return wholesale;
+  return floor;
+}
+function posDiscountError(items, totals) {
+  const requestedBillDiscount = ps.dType === 'pct' ? r2(totals.itemsNet * num(ps.dVal) / 100) : r2(num(ps.dVal));
+  if (!Number.isFinite(num(ps.dVal)) || num(ps.dVal) < 0 || (ps.dType === 'pct' && num(ps.dVal) > 100)) return 'Enter a valid bill discount';
+  if (requestedBillDiscount > totals.itemsNet + 0.005) return 'Bill discount cannot exceed the discounted subtotal';
+
+  const lineNets = [];
+  for (const item of items) {
+    const product = prod(item.pid), qty = num(item.qty), price = num(item.price), discount = num(item.disc), lineGross = qty * price;
+    if (!product || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(discount) || discount < 0) return 'Enter valid item prices and discounts';
+    if (discount > lineGross + 0.005) return `Discount on ${product.name} cannot exceed its line total`;
+    const lineNet = lineGross - discount, floor = saleUnitFloor(item, product);
+    if (lineNet + 0.005 < floor * qty) return `${product.name}: discounted price cannot be below ${money(floor)} per ${measureUnit(product)}`;
+    lineNets.push({ item, product, qty, lineNet, floor });
+  }
+
+  const netBeforeBillDiscount = lineNets.reduce((sum, line) => sum + line.lineNet, 0);
+  for (const line of lineNets) {
+    const allocated = netBeforeBillDiscount > 0 ? requestedBillDiscount * line.lineNet / netBeforeBillDiscount : 0;
+    if (line.lineNet - allocated + 0.005 < line.floor * line.qty) return `${line.product.name}: bill discount takes the price below ${money(line.floor)} per ${measureUnit(line.product)}`;
+  }
+
+  const discountPct = totals.gross > 0 ? (totals.lineDisc + requestedBillDiscount) / totals.gross * 100 : 0;
+  const maxPct = Math.max(0, num(S().maxDiscountPct));
+  if (me?.role === 'cashier' && discountPct > maxPct + 0.005) return `Discount ${discountPct.toFixed(1)}% exceeds limit (${maxPct}%). Manager approval needed.`;
+  return '';
+}
 const measureUnit = p => ['kg', 'L'].includes(p?.unit) ? p.unit : 'each';
 function parseSaleQty(raw, p) {
   const value = String(raw ?? '').trim().replace(',', '.').toLowerCase();
@@ -199,8 +234,7 @@ A.completeSale = () => {
   if (ps.adjustmentId) return A.completeSaleAdjustment(ps.adjustmentId);
   if (!cart.length) return toast('Cart is empty', 'err');
   const t = posTotals(), c = ps.cust ? cust(ps.cust) : null;
-  const pct = t.gross ? (t.lineDisc + t.billDisc) / t.gross * 100 : 0;
-  if (pct > S().maxDiscountPct && me.role === 'cashier') return toast(`Discount ${pct.toFixed(1)}% exceeds limit (${S().maxDiscountPct}%). Manager approval needed.`, 'err');
+  const discountError = posDiscountError(cart, t); if (discountError) return toast(discountError, 'err');
   const need = {};
   for (const i of cart) { const p = prod(i.pid); if (!p) return toast('Product missing', 'err');
     if (!Number.isFinite(i.qty) || i.qty <= 0 || (measureUnit(p) === 'each' && !Number.isInteger(i.qty))) return toast(`Enter a valid quantity for ${p.name}`, 'err');
@@ -261,7 +295,8 @@ A.completeSaleAdjustment = id => {
   if(!revised.length||revised.some(i=>i.qty<0||!Number.isFinite(i.qty)||!prod(i.pid)||(measureUnit(prod(i.pid))==='each'&&!Number.isInteger(i.qty))))return toast('Keep at least one valid product and use valid quantities','err');
   const oldCounts={},newCounts={}; original.forEach(i=>{if(!i.dev)oldCounts[i.pid]=(oldCounts[i.pid]||0)+num(i.qty);}); revised.forEach(i=>{if(!i.dev)newCounts[i.pid]=(newCounts[i.pid]||0)+num(i.qty);});
   for(const pid of new Set([...Object.keys(oldCounts),...Object.keys(newCounts)])){const p=prod(pid),delta=(newCounts[pid]||0)-(oldCounts[pid]||0); if(delta>p.stock)return toast(`Only ${p.stock} additional ${p.name} in stock`,'err');}
-  const t=posTotals(), oldDue=r2(Math.max(0,num(s.total)-num(s.paid))), newDue=r2(Math.max(0,t.total-num(s.paid))), dueDelta=r2(newDue-oldDue), customer=cust(s.customerId);
+  const t=posTotals(), discountError=posDiscountError(revised,t); if(discountError)return toast(discountError,'err');
+  const oldDue=r2(Math.max(0,num(s.total)-num(s.paid))), newDue=r2(Math.max(0,t.total-num(s.paid))), dueDelta=r2(newDue-oldDue), customer=cust(s.customerId);
   if(dueDelta>0.005&&customer?.limit&&num(customer.balance)+dueDelta>customer.limit)return toast('Customer credit limit exceeded','err');
   const stockDeltas={}; for(const pid of new Set([...Object.keys(oldCounts),...Object.keys(newCounts)]))stockDeltas[pid]=(oldCounts[pid]||0)-(newCounts[pid]||0);
   const revisedDevices=new Set(revised.filter(i=>i.dev).map(i=>i.dev));
@@ -424,7 +459,7 @@ A.devices = id => {
   const ov = modal('Devices – ' + p.name, `<div class="filters"><input id="devsearch" placeholder="Search IMEI…" style="flex:1"></div>${tbl(['IMEI / Serial', 'IMEI 2', 'Status', 'Warranty to', 'Invoice'], p.devs.map(d => `<tr><td>${esc(d.imei)}</td><td>${esc(d.imei2 || '')}</td><td><select data-in="devst" data-n="${p.id}|${d.id}">${st.map(s => `<option ${s === d.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td><td>${esc(d.warrantyEnd || '')}</td><td>${esc(db.sales.find(s => s.id === d.saleId)?.no || '')}</td></tr>`), 'No devices yet')}
 <br><b>Add devices (one per line: IMEI or IMEI,IMEI2)</b><textarea id="newdevs" rows="4" style="width:100%" placeholder="356938035643809"></textarea><label class="f"><span>Unit cost for these devices (opening stock)</span><input id="devcost" type="number" value="${p.cost}"></label>`, `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="addDevs" data-id="${id}">Add devices</button>`, true);
 };
-I.devst = (v, el) => { const [pid, did] = el.dataset.n.split('|'), p = prod(pid), d = p.devs.find(x => x.id === did); log('device status', `${d.imei}: ${d.status}→${v}`); d.status = v; recount(p); move(p, 0, 'device-status', d.imei, v); save(); };
+I.devst = (v, el) => { const [pid, did] = el.dataset.n.split('|'), p = prod(pid), d = p.devs.find(x => x.id === did); if (d.voidPurchase) { el.value = d.status; return toast(`Device ${d.imei} was removed with voided purchase ${d.voidPurchase}`, 'err'); } log('device status', `${d.imei}: ${d.status}→${v}`); d.status = v; recount(p); move(p, 0, 'device-status', d.imei, v); save(); };
 A.addDevs = id => { const p = prod(id), r = parseDevices($('#newdevs').value); if (r.errors.length) return toast(r.errors.join('; '), 'err');
   const cost = num($('#devcost').value); r.items.forEach(x => p.devs.push({ id: uid(), imei: x.imei, imei2: x.imei2, status: 'in', cost, at: nowISO() })); recount(p); if (r.items.length) move(p, r.items.length, 'opening', '', 'Devices added'); log('devices added', p.name + ' x' + r.items.length); save(); closeTop(); A.devices(id); drawProducts && $('#list') && drawProducts(); };
 
