@@ -6,13 +6,96 @@ const { runAfterResponse } = require('./_background');
 // The 4-second sync probe (?meta=1) only needs to know whether the shop is still allowed to sync, so its licence
 // check may be up to 20 seconds old. Full reads and every save still use a fresh check.
 const licenseCache = new Map();
-async function cachedLicense(database, tid) {
+async function cachedLicense(database, tid, knownTenant) {
   const hit = licenseCache.get(tid);
   if (hit && Date.now() - hit.at < 20000) return hit.value;
-  const value = await license(database, tid);
+  const value = await license(database, tid, knownTenant);
   if (licenseCache.size > 500) licenseCache.clear();
   licenseCache.set(tid, { at: Date.now(), value });
   return value;
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const safeDataKey = key => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !['__proto__', 'prototype', 'constructor'].includes(key);
+function keyedArray(array) {
+  if (!Array.isArray(array)) return null;
+  const ids = new Map();
+  for (let i = 0; i < array.length; i++) {
+    const id = array[i] && array[i].id;
+    if ((typeof id !== 'string' && typeof id !== 'number') || id === '' || ids.has(id)) return null;
+    ids.set(id, i);
+  }
+  return ids;
+}
+// Keep the snapshot API contract, but avoid replacing large history arrays for
+// routine POS writes. Arrays that cannot be safely matched by unique ids use a
+// whole-array set, preserving the existing result exactly.
+function arrayUpdate(path, previous, next, set, push, arrayFilters) {
+  const oldIds = keyedArray(previous), nextIds = keyedArray(next);
+  if (!oldIds || !nextIds) { set[path] = next; return; }
+
+  if (next.length >= previous.length) {
+    let prefix = true;
+    for (let i = 0; i < previous.length; i++) {
+      if (next[i]?.id !== previous[i]?.id || !same(next[i], previous[i])) { prefix = false; break; }
+    }
+    if (prefix) {
+      if (next.length > previous.length) push[path] = { $each: next.slice(previous.length) };
+      return;
+    }
+  }
+
+  if (previous.length === next.length) {
+    let sameOrder = true;
+    const changed = [];
+    for (let i = 0; i < previous.length; i++) {
+      if (previous[i].id !== next[i].id) { sameOrder = false; break; }
+      if (!same(previous[i], next[i])) changed.push(i);
+    }
+    if (sameOrder) {
+      if (changed.length > 10 || arrayFilters.length + changed.length > 10) { set[path] = next; return; }
+      for (const i of changed) {
+        const name = `row${arrayFilters.length}`;
+        set[`${path}.$[${name}]`] = next[i];
+        arrayFilters.push({ [`${name}.id`]: next[i].id });
+      }
+      return;
+    }
+  }
+
+  // Newest-first capped histories (audit and stock moves) can be prepended
+  // with MongoDB's $position/$slice instead of rewriting all retained rows.
+  if (previous.length && next.length && next.length <= previous.length) {
+    for (let prefixLength = 1; prefixLength < next.length; prefixLength++) {
+      if (next[prefixLength]?.id !== previous[0]?.id) continue;
+      let retainedPrefix = true;
+      for (let i = prefixLength; i < next.length; i++) {
+        if (next[i]?.id !== previous[i - prefixLength]?.id || !same(next[i], previous[i - prefixLength])) { retainedPrefix = false; break; }
+      }
+      if (retainedPrefix) {
+        push[path] = { $each: next.slice(0, prefixLength), $position: 0, $slice: next.length };
+        return;
+      }
+    }
+  }
+  set[path] = next;
+}
+function snapshotUpdate(previous = {}, next = {}) {
+  const set = {}, unset = {}, push = {}, arrayFilters = [];
+  const oldData = previous && typeof previous === 'object' ? previous : {};
+  for (const key of Object.keys(next)) {
+    if (!safeDataKey(key)) return { full: true };
+    const path = `data.${key}`, oldValue = oldData[key], value = next[key];
+    if (same(oldValue, value)) continue;
+    if (Array.isArray(oldValue) && Array.isArray(value)) arrayUpdate(path, oldValue, value, set, push, arrayFilters);
+    else set[path] = value;
+  }
+  for (const key of Object.keys(oldData)) {
+    if (!Object.prototype.hasOwnProperty.call(next, key)) {
+      if (!safeDataKey(key)) return { full: true };
+      unset[`data.${key}`] = '';
+    }
+  }
+  return { set, unset, push, arrayFilters };
 }
 const money = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 const near = (a, b) => Number.isFinite(Number(a)) && Math.abs(Number(a) - Number(b)) <= 0.02;
@@ -105,20 +188,30 @@ module.exports = async (req,res) => {
     const isGet = req.method === 'GET', metaOnly = isGet && req.query?.meta === '1';
     // Independent reads run together instead of one after another. The 2-second
     // sync probe uses ?meta=1, which reads only the revision, not the whole shop.
+    const hostTenantPromise = tenantForRequest(database,req);
+    const entitlementPromise = hostTenantPromise.then(hostTenant => hostTenant
+      ? (metaOnly ? cachedLicense(database,tid,hostTenant) : license(database,tid,hostTenant))
+      : { state: 'suspended', tenant: null, daysLeft: 0 });
     const [hostTenant, user, entitlement, doc, userList] = await Promise.all([
-      tenantForRequest(database,req),
+      hostTenantPromise,
       users.findOne({id:s.userId,tenantId:tid,active:true},{projection:{_id:0,id:1,name:1,username:1,role:1,active:1,sessionVersion:1}}),
-      metaOnly ? cachedLicense(database,tid) : license(database,tid),
+      entitlementPromise,
       isGet ? state.findOne({_id:tid}, metaOnly ? {projection:{revision:1,updatedAt:1}} : {}) : null,
       isGet && !metaOnly ? users.find({tenantId:tid}, {projection:{_id:0,hash:0,tenantId:0}}).toArray() : null
     ]);
     if (!hostTenant || hostTenant._id !== tid) return json(res,403,{error:'Session does not belong to this shop',code:'TENANT_HOST_MISMATCH'});
     if (['suspended','cancelled','deleted'].includes(entitlement.state)) return json(res,403,{error:'This shop account is suspended. Contact support.',code:'TENANT_SUSPENDED'});
     if (!user || (s.sessionVersion||0)!==(user.sessionVersion||0)) return json(res,401,{error:'Please sign in again'});
-    // lastActiveAt is informational; writing it on every poll was a database write every 2 seconds.
+    // lastActiveAt is informational; do not write it on every sync probe.
     const lastActive = hostTenant.lastActiveAt ? new Date(hostTenant.lastActiveAt).getTime() : 0;
     if (Date.now() - lastActive > 300000) {
-      const activity = runAfterResponse(() => database.collection('tenants').updateOne({_id:tid},{$set:{lastActiveAt:new Date()}}));
+      const now = new Date(), staleBefore = new Date(now.getTime() - 300000);
+      // Concurrent function instances may all see the same stale timestamp.
+      // The conditional write lets only the first one refresh it.
+      const activity = runAfterResponse(() => database.collection('tenants').updateOne(
+        {_id:tid,$or:[{lastActiveAt:{$exists:false}},{lastActiveAt:{$lt:staleBefore}}]},
+        {$set:{lastActiveAt:now}}
+      ));
       if (!activity.deferred) await activity.promise;
     }
     if (isGet) {
@@ -141,13 +234,22 @@ module.exports = async (req,res) => {
       if (purchaseError) return json(res,403,{error:purchaseError,code:'PURCHASE_VOID_FORBIDDEN'});
       const pricingError = validateProtectedPricing(current.data || {},clean,user.role);
       if (pricingError) return json(res,403,{error:pricingError,code:'PRICING_CHANGE_FORBIDDEN'});
-      let result = await state.findOneAndUpdate({_id:tid,revision:baseRevision,lastMutationId:{$ne:clientMutationId}},{$set:{data:clean,updatedAt:new Date(),lastMutationId:clientMutationId},$inc:{revision:1}},{returnDocument:'after',includeResultMetadata:false});
-      if (!result) {
+      const changes = snapshotUpdate(current.data || {}, clean), now = new Date();
+      const update = { $set: { updatedAt: now, lastMutationId: clientMutationId }, $inc: { revision: 1 } };
+      if (changes.full) update.$set.data = clean;
+      else {
+        Object.assign(update.$set, changes.set);
+        if (Object.keys(changes.unset).length) update.$unset = changes.unset;
+        if (Object.keys(changes.push).length) update.$push = changes.push;
+      }
+      const options = changes.full || !changes.arrayFilters.length ? {} : { arrayFilters: changes.arrayFilters };
+      const result = await state.updateOne({_id:tid,revision:baseRevision,lastMutationId:{$ne:clientMutationId}},update,options);
+      if (!result.matchedCount) {
         const current=await state.findOne({_id:tid},{projection:{revision:1,lastMutationId:1}});
         if (current?.lastMutationId===clientMutationId) return json(res,200,{revision:current.revision,duplicate:true});
       }
-      if (!result) return json(res,409,{error:'Cloud data changed elsewhere; refresh before saving',conflict:true});
-      return json(res,200,{revision:result.revision});
+      if (!result.matchedCount) return json(res,409,{error:'Cloud data changed elsewhere; refresh before saving',conflict:true});
+      return json(res,200,{revision:baseRevision + 1});
     }
     return json(res,405,{error:'Method not allowed'});
   } catch(e) { console.error('POS data failure:',e.message); return json(res,500,{error:describeDbError(e) || 'Could not sync POS data'}); }

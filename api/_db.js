@@ -101,12 +101,16 @@ function connect(uri) {
       serverSelectionTimeoutMS: 8000,
       connectTimeoutMS: 8000,
       // Vercel may run many short lived instances at once. Keep each instance's
-      // pool bounded so an instance burst cannot exhaust Atlas connections.
-      maxPoolSize: Math.max(2, Math.min(20, Number(process.env.MONGODB_MAX_POOL_SIZE) || 5)),
+      // pool small: serverless instances can multiply quickly, while each
+      // MongoClient also opens topology-monitoring connections. Requests use
+      // the primary read preference, so the pool stays bounded per instance.
+      maxPoolSize: Math.max(2, Math.min(3, Number(process.env.MONGODB_MAX_POOL_SIZE) || 3)),
       minPoolSize: 0,
-      maxConnecting: 2,
+      maxConnecting: 1,
+      maxIdleTimeMS: 30000,
       waitQueueTimeoutMS: 10000,
       socketTimeoutMS: 30000,
+      appName: 'the-smart-pos-api',
       retryWrites: true
     });
   } catch (cause) {
@@ -166,7 +170,6 @@ function ensureOptionalIndexes(database) {
   if (optionalIndexesStarted === database.databaseName) return;
   optionalIndexesStarted = database.databaseName;
   const optional = [
-      ['pos_state', { updatedAt: -1 }],
       ['announcements', { tenantIds: 1, active: 1, startsAt: 1, endsAt: 1 }],
       ['users', { tenantId: 1, active: 1 }], ['users', { id: 1, tenantId: 1 }],
       // Root-domain shop login searches by email or legacy username across
@@ -175,7 +178,10 @@ function ensureOptionalIndexes(database) {
       ['superadmins', { email: 1 }, { unique: true }],
       ['superadmin_sessions', { tokenHash: 1 }, { unique: true }], ['superadmin_sessions', { expiresAt: 1 }, { expireAfterSeconds: 0 }],
       ['audit_logs', { ts: -1 }], ['rate_limits', { expiresAt: 1 }, { expireAfterSeconds: 0 }], ['users', { tenantId: 1, createdAt: -1 }], ['tenants', { status: 1, createdAt: -1 }], ['users', { id: 1 }], ['payments', { tenantId: 1, createdAt: -1 }], ['announcements', { active: 1, startsAt: 1, endsAt: 1 }],
-      ['licenseKeys', { keyHash: 1 }, { unique: true }], ['tenant_backups', { tenantId: 1, createdAt: -1 }]
+      ['licenseKeys', { keyHash: 1 }, { unique: true }], ['tenant_backups', { tenantId: 1, createdAt: -1 }],
+      // Short-lived cross-domain login handoffs carry their own expiry. TTL
+      // prevents unused links from accumulating indefinitely.
+      ['login_handoffs', { expiresAt: 1 }, { expireAfterSeconds: 0 }]
   ];
   return Promise.all(optional.map(async ([name, keys, options]) => {
     try { await database.collection(name).createIndex(keys, options || {}); }
