@@ -20,7 +20,7 @@ P.dashboard = async () => {
   const recv = db.customers.reduce((a, c) => a + Math.max(c.balance || 0, 0), 0), pay = db.suppliers.reduce((a, c) => a + Math.max(c.balance || 0, 0), 0);
   const days = []; for (let i = 6; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); const k = ymd(d); days.push([k.slice(5), stats(k, k).netSales]); }
   const mx = Math.max(...days.map(d => d[1]), 1);
-  const agg = {}; db.sales.filter(s => s.status === 'done' && s.day >= ymd(new Date(Date.now() - 30 * 864e5))).forEach(s => s.items.forEach(i => agg[i.name] = (agg[i.name] || 0) + i.qty));
+  const agg = {}; db.sales.filter(s => s.status === 'done' && s.day >= ymd(new Date(Date.now() - 30 * 864e5))).forEach(s => s.items.forEach(i => { const unit = measureSymbol(i.unit || prod(i.pid)?.unit || 'each'), name = `${i.name} (${unit})`; agg[name] = (agg[name] || 0) + i.qty; }));
   const top = Object.entries(agg).sort((a, b) => b[1] - a[1]).slice(0, 6);
   let bk = 'Not available in browser mode';
   if (window.posApi) { const b = await window.posApi.backups(); const l = b.log.find(x => x.ok); bk = l ? dt(l.at) : 'No backup yet'; const bad = b.log[0] && !b.log[0].ok; if (bad) bk += ' ⚠ last attempt failed'; }
@@ -46,7 +46,7 @@ ${period.lossSales.length ? `<div class="card" style="margin:12px 0"><b>Loss-mak
 <div class="grid2">
 <div class="card"><b>Sales – last 7 days</b><div class="bars">${days.map(d => `<div class="bar" style="height:${Math.max(d[1] / mx * 100, 2)}%"><span>${d[1] ? Math.round(d[1]) : ''}</span></div>`).join('')}</div><div style="display:flex;gap:10px">${days.map(d => `<div class="bl">${d[0]}</div>`).join('')}</div></div>
 <div class="card"><b>Best sellers (30 days)</b>${top.length ? top.map(([n, q]) => `<div class="tot"><span>${esc(n)}</span><b>${q}</b></div>`).join('') : '<div class="empty">No sales yet</div>'}</div>
-<div class="card"><b>Low / Out of stock (${lows.length})</b>${lows.slice(0, 8).map(p => `<div class="tot"><span>${esc(p.name)}</span><span class="badge ${stockOf(p) <= 0 ? 'b-bad' : 'b-warn'}">${stockOf(p)}</span></div>`).join('') || '<div class="empty">All stocked</div>'}<br><button class="btn btn-s" data-act="nav" data-id="inventory">Open inventory</button></div>
+<div class="card"><b>Low / Out of stock (${lows.length})</b>${lows.slice(0, 8).map(p => `<div class="tot"><span>${esc(p.name)}</span><span class="badge ${stockOf(p) <= 0 ? 'b-bad' : 'b-warn'}">${formatMeasureQty(stockOf(p))} ${esc(measureSymbol(measureUnit(p)))}</span></div>`).join('') || '<div class="empty">All stocked</div>'}<br><button class="btn btn-s" data-act="nav" data-id="inventory">Open inventory</button></div>
 <div class="card"><b>System</b><div class="tot"><span>Last backup</span><span>${esc(bk)}</span></div><div class="tot"><span>Cash register</span><span class="badge ${shift ? 'b-ok' : ''}">${shift ? 'Open' : 'Closed'}</span></div><div class="tot"><span>Active products</span><b>${db.products.filter(p => p.active !== false).length}</b></div><div class="tot"><span>Month returns</span><b>${money(mo.returns)}</b></div></div>
 </div><br><div class="card"><b>Recent sales</b>${tbl(['Invoice', 'Time', 'Customer', '>Total', 'Status'], db.sales.slice(-8).reverse().map(s => `<tr><td>${esc(s.no)}</td><td>${dt(s.at)}</td><td>${esc(cust(s.customerId)?.name || 'Walk-in')}</td><td class="r">${money(s.total)}</td><td><span class="badge ${s.status === 'done' ? 'b-ok' : 'b-bad'}">${s.status}</span></td></tr>`))}</div>`);
 };
@@ -123,14 +123,14 @@ function posDiscountError(items, totals) {
     const resolved = cartAcquisitionCost(item, product);
     if (resolved.value === null) return `${product.name}: acquisition cost is ${resolved.state}. Verify the cost before selling.`;
     const lineNet = lineGross - discount, floor = saleUnitFloor(item, product);
-    if (lineNet + 0.005 < floor * qty) return `${product.name}: discounted price cannot be below ${money(floor)} per ${measureUnit(product)}`;
+    if (lineNet + 0.005 < floor * qty) return `${product.name}: discounted price cannot be below ${money(floor)} per ${measureSymbol(measureUnit(product))}`;
     lineNets.push({ item, product, qty, lineNet, floor });
   }
 
   const netBeforeBillDiscount = lineNets.reduce((sum, line) => sum + line.lineNet, 0);
   for (const line of lineNets) {
     const allocated = netBeforeBillDiscount > 0 ? requestedBillDiscount * line.lineNet / netBeforeBillDiscount : 0;
-    if (line.lineNet - allocated + 0.005 < line.floor * line.qty) return `${line.product.name}: bill discount takes the price below ${money(line.floor)} per ${measureUnit(line.product)}`;
+    if (line.lineNet - allocated + 0.005 < line.floor * line.qty) return `${line.product.name}: bill discount takes the price below ${money(line.floor)} per ${measureSymbol(measureUnit(line.product))}`;
   }
 
   const discountPct = totals.gross > 0 ? (totals.lineDisc + requestedBillDiscount) / totals.gross * 100 : 0;
@@ -141,18 +141,13 @@ function posDiscountError(items, totals) {
   if (losses.length && !['approval', 'warning'].includes(S().belowCostMode)) return 'Choose a valid below-cost protection mode in Settings.';
   return '';
 }
-const measureUnit = p => ['kg', 'L'].includes(p?.unit) ? p.unit : 'each';
-function parseSaleQty(raw, p) {
-  const value = String(raw ?? '').trim().replace(',', '.').toLowerCase();
-  const m = value.match(/^([0-9]*\.?[0-9]+)\s*(kg|g|l|ml)?$/);
-  if (!m) return NaN;
-  let q = Number(m[1]), u = m[2] || measureUnit(p);
-  if (u === 'g') { if (measureUnit(p) !== 'kg') return NaN; q /= 1000; }
-  if (u === 'ml') { if (measureUnit(p) !== 'L') return NaN; q /= 1000; }
-  if ((u === 'kg' && measureUnit(p) !== 'kg') || (u === 'l' && measureUnit(p) !== 'L')) return NaN;
-  if (measureUnit(p) === 'each' && (m[2] || !Number.isInteger(q))) return NaN;
-  return Math.round(q * 1000000) / 1000000;
-}
+const measureUnit = p => POS_MEASUREMENTS.resolve(p?.unit)?.id || 'each';
+const measureSymbol = unit => POS_MEASUREMENTS.resolve(unit)?.symbol || 'ea';
+const measureName = unit => POS_MEASUREMENTS.resolve(unit)?.name || 'Each';
+const measureOptions = unit => POS_MEASUREMENTS.optionsFor(unit);
+const allMeasureOptions = POS_MEASUREMENTS.groups.flatMap(group => group.units.map(unit => [unit.id, `${group.name} — ${unit.name} (${unit.symbol})`]));
+const formatMeasureQty = value => POS_MEASUREMENTS.round(value).toFixed(9).replace(/\.?0+$/, '');
+function parseSaleQty(raw, p, selectedUnit = measureUnit(p)) { return POS_MEASUREMENTS.parseQuantity(raw, measureUnit(p), selectedUnit); }
 function effectiveCharges() { const c = Array.isArray(S().charges) ? S().charges.filter(x => x && x.enabled !== false && num(x.rate) > 0) : []; return c.length ? c : (num(S().taxRate) > 0 ? [{ name: 'VAT', rate: num(S().taxRate) }] : []); }
 P.pos = () => {
   const editing = ps.adjustmentId ? db.sales.find(s => s.id === ps.adjustmentId) : null;
@@ -211,11 +206,14 @@ function drawGrid() {
   const q = ps.q.toLowerCase();
   let list;
   list = db.products.filter(p => p.active !== false && (!ps.cat || p.category === ps.cat) && (!q || (p.name + p.sku + p.barcode + (p.model || '')).toLowerCase().includes(q)));
-  $('#grid').innerHTML = list.map(p => `<div class="pc" data-act="addProd" data-id="${p.id}"><b>${esc(p.name)}</b><div class="pr">${money(p.price)} / ${measureUnit(p)}</div><small class="${stockOf(p) <= 0 ? 'b-bad badge' : 'mut'}">Stock: ${stockOf(p)} ${measureUnit(p)}${p.tracked ? ' · IMEI' : ''}</small></div>`).join('') || '<div class="empty">No products. Add some in Products.</div>';
+  $('#grid').innerHTML = list.map(p => `<div class="pc" data-act="addProd" data-id="${p.id}"><b>${esc(p.name)}</b><div class="pr">${money(p.price)} / ${esc(measureSymbol(measureUnit(p)))}</div><small class="${stockOf(p) <= 0 ? 'b-bad badge' : 'mut'}">Stock: ${stockOf(p)} ${esc(measureSymbol(measureUnit(p)))}${p.tracked ? ' · IMEI' : ''}</small></div>`).join('') || '<div class="empty">No products. Add some in Products.</div>';
 }
 function drawCart() {
-  $('#lines').innerHTML = cart.length ? cart.map((i, n) => { const unit = measureUnit(prod(i.pid)); return `<div class="line" style="${i.qty===0?'opacity:.55':''}"><div><b>${esc(i.name)}</b>${i.imei ? `<br><small class="mut">IMEI/SN ${esc(i.imei)}</small>` : ''}</div><div class="b r">${money(i.qty * i.price - i.disc)}</div>
-<div class="qty">${i.dev ? '<small class="mut">1 device</small>' : `<button data-act="qtyM" data-id="${n}">−</button><input aria-label="Quantity in ${unit}" title="Enter e.g. 0.5 or 500g" data-in="lineQty" data-commit="change" data-n="${n}" type="text" inputmode="decimal" value="${i.qty}" style="width:76px;padding:3px 6px"><small class="mut">${unit}</small><button data-act="qtyP" data-id="${n}">+</button>`} <small class="mut">@/${unit}</small><input data-in="lprice" data-n="${n}" type="number" step="any" value="${i.price}" style="width:80px;padding:3px 6px"> <small class="mut">disc</small><input data-in="ldisc" data-n="${n}" type="number" value="${i.disc || ''}" style="width:60px;padding:3px 6px"></div>
+  $('#lines').innerHTML = cart.length ? cart.map((i, n) => {
+    const unit = measureUnit(prod(i.pid)), saleUnit = POS_MEASUREMENTS.resolve(i.saleUnit)?.id || unit, enteredQty = POS_MEASUREMENTS.convert(i.qty, unit, saleUnit);
+    const unitPicker = i.dev ? '<small class="mut">1 device</small>' : `<button data-act="qtyM" data-id="${n}" aria-label="Decrease quantity">−</button><input aria-label="Quantity in ${esc(measureName(saleUnit))}" title="Enter the quantity in the selected measure" data-in="lineQty" data-commit="change" data-n="${n}" type="text" inputmode="decimal" value="${formatMeasureQty(enteredQty)}" style="width:76px;padding:3px 6px"><select aria-label="Sale measure" data-in="lineUnit" data-commit="change" data-n="${n}" style="max-width:110px;padding:3px 4px">${measureOptions(unit).map(([value, label]) => `<option value="${esc(value)}" ${value === saleUnit ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select><button data-act="qtyP" data-id="${n}" aria-label="Increase quantity">+</button>`;
+    return `<div class="line" style="${i.qty===0?'opacity:.55':''}"><div><b>${esc(i.name)}</b>${i.imei ? `<br><small class="mut">IMEI/SN ${esc(i.imei)}</small>` : ''}</div><div class="b r">${money(i.qty * i.price - i.disc)}</div>
+<div class="qty">${unitPicker} <small class="mut">price / ${esc(measureSymbol(unit))}</small><input aria-label="Unit price per ${esc(measureName(unit))}" data-in="lprice" data-n="${n}" type="number" step="any" value="${i.price}" style="width:80px;padding:3px 6px"> <small class="mut">disc</small><input aria-label="Line discount" data-in="ldisc" data-n="${n}" type="number" value="${i.disc || ''}" style="width:60px;padding:3px 6px"></div>
 <div class="r"><button class="btn btn-s btn-d" data-act="rmLine" data-id="${n}">✕</button></div></div>`; }).join('') : '<div class="empty">Scan or tap a product to begin</div>';
   drawTots();
 }
@@ -235,7 +233,7 @@ function drawCostWarning(t = posTotals()) {
   el.innerHTML = `<div class="card" role="alert" style="border-color:var(--bad);margin:8px 0"><b>Below acquisition cost:</b> ${esc(lines)}. ${esc(policy)}</div>`;
 }
 function syncCustomerDisplay(t = posTotals()) {
-  if (window.posApi && S().customerDisplay) window.posApi.updateCustomerDisplay({ business: S().business, description: S().description, tagline: S().tagline, logo: S().logoData, footer: S().footer, accent: S().accent, currency: S().currency, mode: ps.customerReady ? (cart.length ? 'bill' : 'ready') : 'idle', phone: ps.customerPhone, customer: ps.cust ? cust(ps.cust)?.name : '', items: cart.map(i => ({ name: i.name, qty: i.qty, price: i.price, lineTotal: r2(i.qty * i.price - i.disc) })), subtotal: t.gross, discount: r2(t.lineDisc + t.billDisc), charges: t.charges, tax: t.tax, taxRate: S().taxRate, total: t.total });
+  if (window.posApi && S().customerDisplay) window.posApi.updateCustomerDisplay({ business: S().business, description: S().description, tagline: S().tagline, logo: S().logoData, footer: S().footer, accent: S().accent, currency: S().currency, mode: ps.customerReady ? (cart.length ? 'bill' : 'ready') : 'idle', phone: ps.customerPhone, customer: ps.cust ? cust(ps.cust)?.name : '', items: cart.map(i => { const unit = measureUnit(prod(i.pid)), saleUnit = POS_MEASUREMENTS.resolve(i.saleUnit)?.id || unit, name = saleUnit === 'each' ? i.name : `${i.name} (${measureSymbol(saleUnit)})`, qty = POS_MEASUREMENTS.convert(i.qty, unit, saleUnit), price = r2(i.price * POS_MEASUREMENTS.convert(1, saleUnit, unit)); return { name, qty, price, lineTotal: r2(i.qty * i.price - i.disc) }; }), subtotal: t.gross, discount: r2(t.lineDisc + t.billDisc), charges: t.charges, tax: t.tax, taxRate: S().taxRate, total: t.total });
 }
 function addToCart(p, dev) {
   if (p.tracked) {
@@ -245,16 +243,18 @@ function addToCart(p, dev) {
     const ov = modal('Select device – ' + p.name, `<div class="tw"><table><tbody>${av.map(d => `<tr><td>${esc(d.imei)}${d.imei2 ? ' / ' + esc(d.imei2) : ''}</td><td class="r"><button class="btn btn-s btn-p" data-act="pickDev" data-id="${p.id}|${d.id}">Select</button></td></tr>`).join('')}</tbody></table></div>`);
     return;
   }
-  const ex = cart.find(i => i.pid === p.id && !i.dev), orig = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.filter(x=>x.pid===p.id&&!x.dev).reduce((a,x)=>a+num(x.qty),0)||0 : 0, want = (ex ? ex.qty : 0) + 1;
-  if (want > p.stock + orig) return toast(`Only ${p.stock} in stock`, 'err');
-  if (ex) ex.qty++; else pushLine(p, null);
+  const ex = cart.find(i => i.pid === p.id && !i.dev), orig = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.filter(x=>x.pid===p.id&&!x.dev).reduce((a,x)=>a+num(x.qty),0)||0 : 0, available = p.stock + orig;
+  if (available <= 0) return toast('No stock available for ' + p.name, 'err');
+  const step = ex ? POS_MEASUREMENTS.convert(1, ex.saleUnit || measureUnit(p), measureUnit(p)) : measureUnit(p) === 'each' ? 1 : Math.min(1, available), want = (ex ? ex.qty : 0) + step;
+  if (want > available + 1e-9) return toast(`Only ${formatMeasureQty(available)} ${measureSymbol(measureUnit(p))} in stock`, 'err');
+  if (ex) ex.qty = POS_MEASUREMENTS.round(ex.qty + step); else pushLine(p, null, step);
   drawCart();
 }
-function pushLine(p, d) { const cost = resolvedCost(p, d); cart.push({ pid: p.id, name: p.name, unit: measureUnit(p), qty: 1, price: ps.cust && cust(ps.cust)?.type === 'Wholesale' && p.wholesale ? p.wholesale : p.price, disc: 0, cost: cost.value, dev: d ? d.id : null, imei: d ? d.imei : '', warrantyM: p.warranty || 0 }); drawCart(); }
+function pushLine(p, d, quantity = 1) { const cost = resolvedCost(p, d), unit = measureUnit(p); cart.push({ pid: p.id, name: p.name, unit, saleUnit: unit, qty: quantity, price: ps.cust && cust(ps.cust)?.type === 'Wholesale' && p.wholesale ? p.wholesale : p.price, disc: 0, cost: cost.value, dev: d ? d.id : null, imei: d ? d.imei : '', warrantyM: p.warranty || 0 }); drawCart(); }
 A.pickDev = id => { const [pid, did] = id.split('|'), p = prod(pid); pushLine(p, p.devs.find(d => d.id === did)); closeTop(); $('#scan')?.focus(); };
 A.addProd = id => { addToCart(prod(id)); $('#scan')?.focus(); };
-A.qtyP = n => { const i = cart[+n], p = prod(i.pid), orig = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.find(x=>x.pid===i.pid&&!x.dev)?.qty||0 : 0; if (i.qty + 1 > p.stock + orig) return toast('Not enough stock', 'err'); i.qty++; drawCart(); };
-A.qtyM = n => { const i = cart[+n], original = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.find(x=>x.pid===i.pid&&!x.dev) : null; if (i.qty > 1) i.qty--; else if (measureUnit(prod(i.pid)) !== 'each') i.qty=0; else if(original) i.qty=0; else cart.splice(+n, 1); drawCart(); };
+A.qtyP = n => { const i = cart[+n], p = prod(i.pid), unit = measureUnit(p), step = POS_MEASUREMENTS.convert(1, i.saleUnit || unit, unit), orig = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.find(x=>x.pid===i.pid&&!x.dev)?.qty||0 : 0; if (i.qty + step > p.stock + orig + 1e-9) return toast('Not enough stock', 'err'); i.qty = POS_MEASUREMENTS.round(i.qty + step); drawCart(); };
+A.qtyM = n => { const i = cart[+n], p = prod(i.pid), unit = measureUnit(p), step = POS_MEASUREMENTS.convert(1, i.saleUnit || unit, unit), original = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.find(x=>x.pid===i.pid&&!x.dev) : null; if (i.qty > step + 1e-9) i.qty = POS_MEASUREMENTS.round(i.qty - step); else if (unit !== 'each' || original) i.qty = 0; else cart.splice(+n, 1); drawCart(); };
 A.rmLine = n => { const i=cart[+n], original=ps.adjustmentId?db.sales.find(s=>s.id===ps.adjustmentId)?.items.some(x=>x.pid===i.pid&&x.dev===i.dev):false; if(original)i.qty=0; else cart.splice(+n, 1); drawCart(); };
 A.clearCart = async () => { if (cart.length && !(await confirmDlg('Clear the current bill?'))) return; cart = []; ps.a1 = ps.a2 = ''; ps.dVal = 0; P.pos(); };
 A.holdSale = () => { if (!cart.length) return; db.held.push({ id: uid(), at: nowISO(), cart, cust: ps.cust }); cart = []; save(); toast('Bill held'); P.pos(); };
@@ -268,8 +268,17 @@ I.posq = v => { ps.q = v; drawGrid(); }; I.poscat = v => { ps.cat = v; drawGrid(
 I.adjustmentReason = v => { ps.adjustmentReason = v; };
 I.posPhone = v => { ps.customerPhone = v; syncCustomerDisplay(); }; I.posCustomerName = v => { ps.customerName = v; }; I.dval = v => { ps.dVal = num(v); drawTots(); }; I.dtype = v => { ps.dType = v; drawTots(); };
 I.m1 = v => { ps.m1 = v; }; I.m2 = v => { ps.m2 = v; }; I.a1 = v => { ps.a1 = v; drawTots(); }; I.a2 = v => { ps.a2 = v; drawTots(); };
-I.lprice = (v, el) => { cart[+el.dataset.n].price = num(v); drawTots(); }; I.ldisc = (v, el) => { cart[+el.dataset.n].disc = num(v); drawTots(); };
-I.lineQty = (v, el) => { const i=cart[+el.dataset.n], p=prod(i.pid), q=parseSaleQty(v,p); if (!Number.isFinite(q) || q <= 0) { el.value=String(i.qty); toast(`Enter a valid quantity in ${measureUnit(p)} (grams and millilitres are supported)`,'err'); return; } const other=cart.reduce((a,x,n)=>a+(n!==+el.dataset.n&&x.pid===i.pid&&!x.dev?x.qty:0),0), original=ps.adjustmentId?db.sales.find(s=>s.id===ps.adjustmentId)?.items.filter(x=>x.pid===i.pid&&!x.dev).reduce((a,x)=>a+num(x.qty),0)||0:0; if(q+other>p.stock+original){el.value=String(i.qty);toast(`Only ${p.stock+original-other} ${measureUnit(p)} available`,'err');return;} i.qty=q; el.value=String(q); drawTots(); };
+const updateCartLineTotal = (index, el) => { const item = cart[index], amount = el.closest('.line')?.querySelector('.b.r'); if (item && amount) amount.textContent = money(item.qty * item.price - item.disc); };
+I.lprice = (v, el) => { const n = +el.dataset.n; cart[n].price = num(v); updateCartLineTotal(n, el); drawTots(); }; I.ldisc = (v, el) => { const n = +el.dataset.n; cart[n].disc = num(v); updateCartLineTotal(n, el); drawTots(); };
+I.lineUnit = (v, el) => { const i = cart[+el.dataset.n], unit = measureUnit(prod(i.pid)); if (!measureOptions(unit).some(([id]) => id === v)) return; i.saleUnit = v; drawCart(); };
+I.lineQty = (v, el) => {
+  const i = cart[+el.dataset.n], p = prod(i.pid), unit = measureUnit(p), selected = el.closest('.line')?.querySelector('[data-in="lineUnit"]')?.value || unit, q = parseSaleQty(v, p, selected);
+  const restore = () => { el.value = formatMeasureQty(POS_MEASUREMENTS.convert(i.qty, unit, selected)); };
+  if (!Number.isFinite(q) || q <= 0 || unit === 'each' && !Number.isInteger(q)) { restore(); toast(`Enter a valid quantity in ${measureName(selected)}; fractional stock is only allowed for measured products`, 'err'); return; }
+  const other = cart.reduce((a, x, n) => a + (n !== +el.dataset.n && x.pid === i.pid && !x.dev ? x.qty : 0), 0), original = ps.adjustmentId ? db.sales.find(s => s.id === ps.adjustmentId)?.items.filter(x => x.pid === i.pid && !x.dev).reduce((a, x) => a + num(x.qty), 0) || 0 : 0;
+  if (q + other > p.stock + original + 1e-9) { restore(); toast(`Only ${formatMeasureQty(POS_MEASUREMENTS.convert(p.stock + original - other, unit, selected))} ${measureSymbol(selected)} available`, 'err'); return; }
+  i.qty = POS_MEASUREMENTS.round(q); i.saleUnit = selected; restore(); updateCartLineTotal(+el.dataset.n, el); drawTots();
+};
 function scanned(code) {
   const c = code.trim(); if (!c) return;
   let p = db.products.find(x => x.active !== false && (x.barcode === c || x.sku === c));
@@ -311,7 +320,7 @@ A.completeSale = async (costApproval = null) => {
   if (costApproval) s.belowCostApproval = costApproval;
   for (const i of s.items) { const p = prod(i.pid);
     if (i.dev) { const d = p.devs.find(x => x.id === i.dev); d.status = 'sold'; d.saleId = s.id; d.soldAt = s.at; d.warrantyEnd = i.warrantyM ? ymd(new Date(now.getFullYear(), now.getMonth() + i.warrantyM, now.getDate())) : ''; recount(p); }
-    else p.stock = Math.round((p.stock - i.qty) * 1000000) / 1000000;
+    else p.stock = POS_MEASUREMENTS.round(p.stock - i.qty);
     move(p, -i.qty, 'sale', s.no); }
   if (c && due > 0) c.balance = r2((c.balance || 0) + due);
   db.sales.push(s); const sourceQuote = db.quotations?.find(q => q.status === 'accepted' && q.customerId === s.customerId && q.items.length === s.items.length && q.items.every((qi, n) => qi.pid === s.items[n].pid && num(qi.qty) === num(s.items[n].qty) && r2(Math.max(num(prod(qi.pid)?.price) - num(qi.price), 0) * num(qi.qty)) === r2(num(s.items[n].disc)))); if (sourceQuote) { sourceQuote.status = 'converted'; sourceQuote.saleId = s.id; sourceQuote.convertedAt = s.at; } log('sale', s.no + ' ' + money(s.total)); save();
@@ -386,7 +395,7 @@ A.completeSaleAdjustment = async (id, costApproval = null) => {
   for(const i of removedDevices){const p=prod(i.pid),d=p?.devs.find(x=>x.id===i.dev);if(!d||d.status!=='sold'||d.saleId!==s.id)return toast(`Device ${i.imei||i.dev} is no longer assigned to this invoice`,'err');}
   s.items=revised.map(i=>({pid:i.pid,name:i.name,unit:i.unit||measureUnit(prod(i.pid)),qty:i.qty,price:i.price,disc:i.disc,cost:i.cost,dev:i.dev,imei:i.imei,warrantyM:i.warrantyM,returned:i.returned||0}));
   s.itemsGross=t.gross;s.lineDisc=t.lineDisc;s.billDisc=t.billDisc;s.itemsNet=t.itemsNet;s.chargeLines=t.charges;s.tax=t.tax;s.total=t.total;
-  for(const [pid,delta] of Object.entries(stockDeltas)){const p=prod(pid);if(delta){p.stock+=delta;move(p,-delta,'adjustment',s.no,reason);}}
+  for(const [pid,delta] of Object.entries(stockDeltas)){const p=prod(pid);if(delta){p.stock=POS_MEASUREMENTS.round(p.stock+delta);move(p,-delta,'adjustment',s.no,reason);}}
   for(const i of removedDevices){const p=prod(i.pid),d=p.devs.find(x=>x.id===i.dev);d.status='in';d.saleId='';d.soldAt='';d.warrantyEnd='';recount(p);move(p,1,'adjustment',s.no,reason||`Serialized device ${i.imei||i.dev} removed from bill`);}
   if(customer&&Math.abs(dueDelta)>0.005)customer.balance=r2(num(customer.balance)+dueDelta);
   s.change=r2(Math.max(0,num(s.paid)-s.total));const adjustment={at:nowISO(),user:me.name,reason,oldTotal:num(original.reduce((a,i)=>a+i.qty*i.price-i.disc,0)),newTotal:s.total,oldItems:original,newItems:s.items.map(i=>({...i})),dueDelta};s.adjustments=Array.isArray(s.adjustments)?s.adjustments:[];s.adjustments.push(adjustment);
@@ -404,13 +413,13 @@ A.approveSaleAdjustment = async (id, el) => {
 A.voidSale = async id => {
   const s = db.sales.find(x => x.id === id); if (s.items.some(i => i.returned)) return toast('Sale has returns – cannot void', 'err');
   if (!(await confirmDlg(`Void invoice ${s.no}? Stock will be restored.`))) return;
-  s.items.forEach(i => { const p = prod(i.pid); if (i.dev) { const d = p.devs.find(x => x.id === i.dev); d.status = 'in'; d.saleId = ''; recount(p); } else p.stock += i.qty; move(p, i.qty, 'void', s.no); });
+  s.items.forEach(i => { const p = prod(i.pid); if (i.dev) { const d = p.devs.find(x => x.id === i.dev); d.status = 'in'; d.saleId = ''; recount(p); } else p.stock = POS_MEASUREMENTS.round(p.stock + i.qty); move(p, i.qty, 'void', s.no); });
   const c = cust(s.customerId); if (c) c.balance = r2((c.balance || 0) - (s.total - s.paid));
   s.status = 'void'; s.voidBy = me.name; log('void', s.no); save(); document.querySelectorAll('.ov').forEach(o => o.remove()); P.sales(); toast('Invoice voided');
 };
 A.returnSale = id => {
   const s = db.sales.find(x => x.id === id); closeTop();
-  const rows = s.items.map((i, n) => { const max = i.qty - (i.returned || 0), u=measureUnit(prod(i.pid)); return `<tr><td>${esc(i.name)}${i.imei ? `<br><small>${esc(i.imei)}</small>` : ''}</td><td>${max} ${u}</td><td><input name="q${n}" type="number" min="0" step="${u==='each'?'1':'any'}" max="${max}" value="0" style="width:70px" ${max ? '' : 'disabled'}></td><td><label><input type="checkbox" name="r${n}" checked> restock</label></td></tr>`; }).join('');
+  const rows = s.items.map((i, n) => { const max = i.qty - (i.returned || 0), u=measureUnit(prod(i.pid)); return `<tr><td>${esc(i.name)}${i.imei ? `<br><small>${esc(i.imei)}</small>` : ''}</td><td>${formatMeasureQty(max)} ${esc(measureSymbol(u))}</td><td><input name="q${n}" type="number" min="0" step="${u==='each'?'1':'any'}" max="${max}" value="0" style="width:90px" ${max ? '' : 'disabled'}></td><td><label><input type="checkbox" name="r${n}" checked> restock</label></td></tr>`; }).join('');
   const ov = modal('Return – ' + s.no, `<form><div class="tw"><table><thead><tr><th>Item</th><th>Returnable</th><th>Return qty</th><th>Condition</th></tr></thead><tbody>${rows}</tbody></table></div><br><div class="fg"><label class="f"><span>Refund method</span><select name="rm">${methods().concat(['Reduce customer balance']).map(m => `<option>${esc(m)}</option>`).join('')}</select></label><label class="f"><span>Reason</span><input name="reason" value="Customer return"></label></div><p class="mut sm">Un-tick "restock" for defective items; they will NOT return to sellable stock.</p></form>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="doReturn" data-id="${id}">Process return</button>`);
 };
 A.doReturn = (id, el) => {
@@ -422,7 +431,7 @@ A.doReturn = (id, el) => {
   if (!items.length) return toast('Enter a quantity to return', 'err');
   refund = r2(refund); const tax = s.total ? r2(refund * s.tax / s.total) : 0;
   items.forEach(it => { const si = s.items[it.n], p = prod(it.pid); si.returned = (si.returned || 0) + it.qty;
-    if (it.dev) { const d = p.devs.find(x => x.id === it.dev); d.status = it.restock ? 'in' : 'returned'; recount(p); } else if (it.restock) p.stock += it.qty;
+    if (it.dev) { const d = p.devs.find(x => x.id === it.dev); d.status = it.restock ? 'in' : 'returned'; recount(p); } else if (it.restock) p.stock = POS_MEASUREMENTS.round(p.stock + it.qty);
     move(p, it.restock ? it.qty : 0, 'return', s.no, it.restock ? 'restocked' : 'not restocked (defective)'); });
   if (method === 'Reduce customer balance') c.balance = r2((c.balance || 0) - refund);
   db.returns.push({ id: uid(), no: nextNo('ret', S().retPrefix), saleId: s.id, saleNo: s.no, at: nowISO(), day: ymd(), items, refund, tax, method, reason: f.elements.reason.value, user: me.name });
@@ -445,7 +454,7 @@ function drawProducts() {
     (pf.st === 'low' ? stockOf(p) <= (p.min ?? S().lowStock) && stockOf(p) > 0 : pf.st === 'out' ? stockOf(p) <= 0 : true) &&
     (!q || (p.name + p.sku + p.barcode + (p.brand || '') + (p.model || '') + p.devs.map(d => d.imei + d.imei2).join()).toLowerCase().includes(q)));
   const shown = l.slice(0, 300);
-  $('#list').innerHTML = `<p class="mut">${l.length} products · ${picked.size} selected</p>` + tbl(['!<input type="checkbox" data-in="pickAll" aria-label="Select all filtered products" title="Select all filtered products">', 'Product', 'Category', 'Barcode', '>Cost', '>Price', '>Stock', ''], shown.map(p => `<tr><td><input type="checkbox" data-in="pick" data-n="${p.id}" ${picked.has(p.id) ? 'checked' : ''}></td><td><b>${esc(p.name)}</b><br><small class="mut">${esc(p.brand || '')} ${esc(p.model || '')} · ${esc(p.sku)}</small></td><td>${esc(p.category || '')}</td><td>${esc(p.barcode)}</td><td class="r">${money(p.cost)}</td><td class="r">${money(p.price)} / ${measureUnit(p)}</td><td class="r"><span class="badge ${stockOf(p) <= 0 ? 'b-bad' : stockOf(p) <= (p.min ?? S().lowStock) ? 'b-warn' : 'b-ok'}">${stockOf(p)} ${measureUnit(p)}</span></td><td class="r" style="white-space:nowrap">${p.tracked ? `<button class="btn btn-s" data-act="devices" data-id="${p.id}">IMEI</button> ` : ''}<button class="btn btn-s" data-act="hist" data-id="${p.id}">History</button> <button class="btn btn-s" data-act="editProd" data-id="${p.id}">Edit</button> <button class="btn btn-s" data-act="dupProd" data-id="${p.id}">Copy</button> <button class="btn btn-s btn-d" data-act="delProd" data-id="${p.id}">Delete</button> <button class="btn btn-s btn-d" data-act="archProd" data-id="${p.id}">${p.active === false ? 'Restore' : 'Archive'}</button></td></tr>`));
+  $('#list').innerHTML = `<p class="mut">${l.length} products · ${picked.size} selected</p>` + tbl(['!<input type="checkbox" data-in="pickAll" aria-label="Select all filtered products" title="Select all filtered products">', 'Product', 'Category', 'Barcode', '>Cost', '>Price', '>Stock', ''], shown.map(p => { const unit = measureSymbol(measureUnit(p)); return `<tr><td><input type="checkbox" data-in="pick" data-n="${p.id}" ${picked.has(p.id) ? 'checked' : ''}></td><td><b>${esc(p.name)}</b><br><small class="mut">${esc(p.brand || '')} ${esc(p.model || '')} · ${esc(p.sku)}</small></td><td>${esc(p.category || '')}</td><td>${esc(p.barcode)}</td><td class="r">${money(p.cost)} / ${esc(unit)}</td><td class="r">${money(p.price)} / ${esc(unit)}</td><td class="r"><span class="badge ${stockOf(p) <= 0 ? 'b-bad' : stockOf(p) <= (p.min ?? S().lowStock) ? 'b-warn' : 'b-ok'}">${formatMeasureQty(stockOf(p))} ${esc(unit)}</span></td><td class="r" style="white-space:nowrap">${p.tracked ? `<button class="btn btn-s" data-act="devices" data-id="${p.id}">IMEI</button> ` : ''}<button class="btn btn-s" data-act="hist" data-id="${p.id}">History</button> <button class="btn btn-s" data-act="editProd" data-id="${p.id}">Edit</button> <button class="btn btn-s" data-act="dupProd" data-id="${p.id}">Copy</button> <button class="btn btn-s btn-d" data-act="delProd" data-id="${p.id}">Delete</button> <button class="btn btn-s btn-d" data-act="archProd" data-id="${p.id}">${p.active === false ? 'Restore' : 'Archive'}</button></td></tr>`; }));
   const selectAll = $('#list [data-in="pickAll"]');
   if (selectAll) {
     const selectedCount = l.filter(p => picked.has(p.id)).length;
@@ -467,15 +476,18 @@ I.pickAll = v => {
 const prodFields = (p = {}) => [
   { k: 'name', l: 'Product name', v: p.name, req: 1, cls: 'full' }, { k: 'brand', l: 'Brand', t: 'select', v: p.brand, o: ['', ...db.brands] }, { k: 'category', l: 'Category', t: 'select', v: p.category, o: ['', ...db.categories] },
   { k: 'model', l: 'Model / Variant (e.g. 8GB/256GB Black)', v: p.model }, { k: 'sku', l: 'SKU (blank = auto)', v: p.sku }, { k: 'barcode', l: 'Barcode (blank = auto)', v: p.barcode },
-  { k: 'unit', l: 'Sell and stock unit', t: 'select', v: p.unit || 'each', o: [['each', 'Each (whole items)'], ['kg', 'Kilogram (price and stock per kg)'], ['L', 'Litre (price and stock per L)']] },
-  { k: 'cost', l: 'Default acquisition cost (per selected unit)', t: 'number', v: p.cost ?? 0, req: 1 }, { k: 'price', l: 'Selling price (per selected unit)', t: 'number', v: p.price ?? 0, req: 1 }, { k: 'wholesale', l: 'Wholesale price (per selected unit)', t: 'number', v: p.wholesale ?? 0 }, { k: 'minPrice', l: 'Minimum selling price', t: 'number', v: p.minPrice ?? 0 },
+  { k: 'unit', l: 'Base stock and pricing unit', t: 'select', v: measureUnit(p), o: allMeasureOptions },
+  { k: 'cost', l: 'Acquisition cost (per base unit)', t: 'number', v: p.cost ?? 0, req: 1 }, { k: 'price', l: 'Selling price (per base unit)', t: 'number', v: p.price ?? 0, req: 1 }, { k: 'wholesale', l: 'Wholesale price (per base unit)', t: 'number', v: p.wholesale ?? 0 }, { k: 'minPrice', l: 'Minimum selling price (per base unit)', t: 'number', v: p.minPrice ?? 0 },
   ...(p.id ? [] : [{ k: 'stock', l: 'Opening stock (in selected unit)', t: 'number', v: 0 }]), { k: 'min', l: 'Low-stock level (selected unit)', t: 'number', v: p.min ?? S().lowStock }, { k: 'warranty', l: 'Warranty (months)', t: 'number', v: p.warranty ?? 0 },
   { k: 'tracked', l: 'Track by IMEI / serial number (phones, watches)', t: 'checkbox', v: p.tracked, cls: 'full' }, { k: 'notes', l: 'Notes', t: 'textarea', v: p.notes, cls: 'full' }];
 async function saveProduct(p, v) {
   if (![v.cost, v.price, v.wholesale, v.minPrice].every(x => Number.isFinite(x) && x >= 0)) return 'Costs and selling prices must be valid non-negative amounts. Enter zero only when it is intentional.';
-  if (!['each', 'kg', 'L'].includes(v.unit)) return 'Choose a valid stock unit';
+  if (!POS_MEASUREMENTS.resolve(v.unit)) return 'Choose a valid stock unit';
+  if (!Number.isFinite(num(v.min)) || num(v.min) < 0 || (!p.id && (!Number.isFinite(num(v.stock)) || num(v.stock) < 0))) return 'Opening stock and low-stock level must be valid non-negative quantities.';
   if (v.tracked && v.unit !== 'each') return 'IMEI/serial tracked products must use Each';
-  if (p.id && (p.unit || 'each') !== v.unit && (stockOf(p) !== 0 || db.sales.some(s => s.items.some(i => i.pid === p.id)))) return 'This product has stock or sales history. Create a new product to use a different unit.';
+  if (!p.id && v.tracked && num(v.stock) > 0) return 'Register IMEI/serial-tracked opening stock through Purchases & Goods Receiving so each device has its own acquisition cost.';
+  const hasUnitHistory = p.id && (db.sales.some(s => s.items.some(i => i.pid === p.id)) || db.purchases.some(s => s.lines?.some(i => i.pid === p.id)) || db.moves.some(m => m.pid === p.id));
+  if (p.id && measureUnit(p) !== v.unit && (stockOf(p) !== 0 || hasUnitHistory)) return 'This product has stock or transaction history. Create a new product to use a different base unit.';
   if (p.id && !!p.tracked !== !!v.tracked && (stockOf(p) > 0 || db.sales.some(s => s.items.some(i => i.pid === p.id)) || db.purchases.some(x => x.lines?.some(i => i.pid === p.id)))) return 'This product has stock or transaction history. Do not change its serial-tracking type; create a new product instead.';
   if (v.unit === 'each' && (!Number.isInteger(num(v.min)) || (!p.id && !Number.isInteger(num(v.stock))))) return 'Each-unit stock quantities must be whole numbers';
   if (p.id && Number(p.cost) !== Number(v.cost) && stockOf(p) > 0) {
@@ -517,8 +529,8 @@ async function deleteProducts(ps) {
   ps.forEach(p => log('product deleted', p.name)); save(); P.products(); toast(`${ps.length} product${ps.length === 1 ? '' : 's'} deleted`);
 }
 A.archProd = id => { const p = prod(id); p.active = p.active === false; log('archive', p.name); save(); P.products(); };
-A.hist = id => { const p = prod(id);
-  modal('Stock history – ' + p.name, tbl(['Date', 'Type', '>Qty', 'Ref', 'Note', 'User'], db.moves.filter(m => m.pid === id).slice(0, 200).map(m => `<tr><td>${dt(m.at)}</td><td>${m.type}</td><td class="r">${m.qty}</td><td>${esc(m.ref)}</td><td>${esc(m.note)}</td><td>${esc(m.user)}</td></tr>`)), '', true); };
+A.hist = id => { const p = prod(id), unit = measureSymbol(measureUnit(p));
+  modal('Stock history – ' + p.name, tbl(['Date', 'Type', `>Qty (${unit})`, 'Ref', 'Note', 'User'], db.moves.filter(m => m.pid === id).slice(0, 200).map(m => `<tr><td>${dt(m.at)}</td><td>${m.type}</td><td class="r">${formatMeasureQty(m.qty)} ${esc(unit)}</td><td>${esc(m.ref)}</td><td>${esc(m.note)}</td><td>${esc(m.user)}</td></tr>`)), '', true); };
 A.manageLists = () => {
   const box = (key, title) => `<div><b>${title}</b><div class="filters" style="margin:6px 0"><input id="add_${key}" placeholder="Add new…"><button class="btn btn-p btn-s" data-act="addList" data-id="${key}">Add</button></div>${db[key].map((x, i) => `<div class="tot" style="gap:8px"><span>${esc(x)}</span><span class="sp"></span><button class="btn btn-s" data-act="editList" data-id="${key}|${i}">Edit</button><button class="btn btn-s btn-d" data-act="delList" data-id="${key}|${i}">Remove</button></div>`).join('') || '<div class="mut">No entries yet</div>'}</div>`;
   modal('Product categories & brands', `<div class="fg"><div class="full">${box('categories', 'Product categories')}</div><div class="full">${box('brands', 'Brands')}</div></div>`, '', true);
@@ -542,22 +554,24 @@ A.delList = async id => {
   if (field && used) db.products.forEach(p => { if (p[field] === value) p[field] = ''; });
   db[k].splice(index, 1); log('list remove', `${k}: ${value}`); save(); closeTop(); A.manageLists();
 };
-A.expProd = (id, el) => downloadCSV('products.csv', () => csvRows(['name', 'sku', 'barcode', 'category', 'brand', 'model', 'cost', 'price', 'stock', 'min', 'tracked', 'unit'], db.products, p => [p.name, p.sku, p.barcode, p.category, p.brand, p.model, p.cost, p.price, stockOf(p), p.min, p.tracked ? 1 : 0, p.unit || 'each']), el);
+A.expProd = (id, el) => downloadCSV('products.csv', () => csvRows(['name', 'sku', 'barcode', 'category', 'brand', 'model', 'cost', 'price', 'stock', 'min', 'tracked', 'unit'], db.products, p => [p.name, p.sku, p.barcode, p.category, p.brand, p.model, p.cost, p.price, stockOf(p), p.min, p.tracked ? 1 : 0, measureUnit(p)]), el);
 A.impProd = () => {
-  modal('Import products (CSV)', `<p>Columns: <code>name,sku,barcode,category,brand,model,cost,price,stock,min,tracked,unit</code>. Unit can be each, kg, or L. Existing barcodes/SKUs are skipped, nothing is overwritten.</p>`, `<button class="btn" data-act="tplProd">Download template</button><button class="btn btn-p" data-act="pickProdCSV">Choose CSV file</button>`);
+  modal('Import products (CSV)', `<p>Columns: <code>name,sku,barcode,category,brand,model,cost,price,stock,min,tracked,unit</code>. The unit column accepts any listed base unit ID (for example each, cm, m, ft, g, kg, mL, L, or ft2). Cost, price, stock, and minimum stock use that unit. Existing barcodes/SKUs are skipped, nothing is overwritten.</p>`, `<button class="btn" data-act="tplProd">Download template</button><button class="btn btn-p" data-act="pickProdCSV">Choose CSV file</button>`);
 };
 A.tplProd = () => download('products_template.csv', toCSV([['name', 'sku', 'barcode', 'category', 'brand', 'model', 'cost', 'price', 'stock', 'min', 'tracked', 'unit'], ['Samsung Charger 25W', '', '', 'Chargers', 'Brand', '25W', 1200, 1990, 10, 3, 0, 'each'], ['Rice', '', '', 'Groceries', '', '', 250, 350, 20, 2, 0, 'kg']]));
 A.pickProdCSV = () => pickFile('.csv', txt => {
   const rows = parseCSV(txt), h = rows.shift().map(x => x.trim().toLowerCase()), g = (r, k) => (r[h.indexOf(k)] || '').trim(); let ok = 0; const errs = [];
   rows.forEach((r, i) => { const name = g(r, 'name'); if (!name) return errs.push(`Row ${i + 2}: no name`);
     const bc = g(r, 'barcode'), sk = g(r, 'sku'); if ((bc && db.products.some(p => p.barcode === bc)) || (sk && db.products.some(p => p.sku === sk))) return errs.push(`Row ${i + 2}: duplicate barcode/SKU – skipped`);
-    const rawCost = g(r, 'cost'), rawPrice = g(r, 'price'), cost = Number(rawCost), price = Number(rawPrice), rawStock = g(r, 'stock'), stock = rawStock === '' ? 0 : Number(rawStock);
+    const rawCost = g(r, 'cost'), rawPrice = g(r, 'price'), cost = Number(rawCost), price = Number(rawPrice), rawStock = g(r, 'stock'), stock = rawStock === '' ? 0 : Number(rawStock), rawMin = g(r, 'min'), min = rawMin === '' ? S().lowStock : Number(rawMin);
     if (rawCost === '' || !Number.isFinite(cost) || cost < 0) return errs.push(`Row ${i + 2}: cost is missing, invalid or negative – skipped`);
     if (rawPrice === '' || !Number.isFinite(price) || price < 0) return errs.push(`Row ${i + 2}: selling price is missing, invalid or negative – skipped`);
     if (!Number.isFinite(stock) || stock < 0) return errs.push(`Row ${i + 2}: opening stock is invalid or negative – skipped`);
-    const unit = g(r, 'unit') || 'each', tracked = ['1', 'true', 'yes'].includes(g(r, 'tracked').toLowerCase()); if (!['each', 'kg', 'L'].includes(unit) || (tracked && unit !== 'each')) return errs.push(`Row ${i + 2}: unsupported unit for product – skipped`);
-    if (unit === 'each' && !tracked && !Number.isInteger(stock)) return errs.push(`Row ${i + 2}: Each-unit opening stock must be a whole number – skipped`);
-    const p = { id: uid(), name, sku: sk, barcode: bc, category: g(r, 'category'), brand: g(r, 'brand'), model: g(r, 'model'), cost, price, min: g(r, 'min') === '' ? S().lowStock : num(g(r, 'min')), unit, tracked, devs: [], stock: 0, active: true, created: nowISO() };
+    if (!Number.isFinite(min) || min < 0) return errs.push(`Row ${i + 2}: minimum stock level is invalid or negative – skipped`);
+    const rawUnit = g(r, 'unit') || 'each', unit = POS_MEASUREMENTS.resolve(rawUnit)?.id, tracked = ['1', 'true', 'yes'].includes(g(r, 'tracked').toLowerCase()); if (!unit || (tracked && unit !== 'each')) return errs.push(`Row ${i + 2}: unsupported unit for product – skipped`);
+    if (unit === 'each' && (!Number.isInteger(min) || !tracked && !Number.isInteger(stock))) return errs.push(`Row ${i + 2}: Each-unit stock and minimum levels must be whole numbers – skipped`);
+    if (tracked && stock > 0) return errs.push(`Row ${i + 2}: serial-tracked opening stock must be received with device records – skipped`);
+    const p = { id: uid(), name, sku: sk, barcode: bc, category: g(r, 'category'), brand: g(r, 'brand'), model: g(r, 'model'), cost, price, min, unit, tracked, devs: [], stock: 0, active: true, created: nowISO() };
     if (!p.sku) { db.counters.sku++; p.sku = 'SKU' + String(db.counters.sku).padStart(5, '0'); } if (!p.barcode) p.barcode = newBarcode();
     if (g(r, 'category') && !db.categories.includes(p.category)) db.categories.push(p.category); if (p.brand && !db.brands.includes(p.brand)) db.brands.push(p.brand);
     if (!p.tracked && stock > 0) { p.stock = stock; move(p, p.stock, 'opening', '', 'CSV import'); } db.products.push(p); ok++; });
@@ -606,7 +620,7 @@ A.labelsSel = () => { lq = {}; picked.forEach(id => lq[id] = 1); if (!picked.siz
 A.printLabels = () => {
   const s = S(), items = []; db.products.forEach(p => { const n = lq[p.id] || 0; for (let i = 0; i < n; i++) items.push(p); });
   if (!items.length) return toast('Set copies for at least one product', 'err');
-  const html = items.map(p => `<div class="lb">${s.labelBiz ? `<div class="t">${esc(s.business)}</div>` : ''}${s.labelName ? `<div class="n">${esc(p.name)}</div>` : ''}${barcodeSVG(p.barcode, Math.max(s.labelH * 0.9 * 0.9 * 1, 20), 1.2).replace('<svg', '<svg style="max-width:100%;height:auto"')}<div class="c">${esc(p.barcode)}${s.labelSku ? ' · ' + esc(p.sku) : ''}</div>${s.labelPrice ? `<div class="p">${money(p.price)}</div>` : ''}</div>`).join('');
+  const html = items.map(p => `<div class="lb">${s.labelBiz ? `<div class="t">${esc(s.business)}</div>` : ''}${s.labelName ? `<div class="n">${esc(p.name)}</div>` : ''}${barcodeSVG(p.barcode, Math.max(s.labelH * 0.9 * 0.9 * 1, 20), 1.2).replace('<svg', '<svg style="max-width:100%;height:auto"')}<div class="c">${esc(p.barcode)}${s.labelSku ? ' · ' + esc(p.sku) : ''}</div>${s.labelPrice ? `<div class="p">${money(p.price)} / ${esc(measureSymbol(measureUnit(p)))}</div>` : ''}</div>`).join('');
   const pageW = Math.max(1, num(s.labelPageW || 210)), pageH = Math.max(1, num(s.labelPageH || 297));
   const mt = Math.max(0, num(s.labelMarginTop ?? 3)), mr = Math.max(0, num(s.labelMarginRight ?? 3)), mb = Math.max(0, num(s.labelMarginBottom ?? 3)), ml = Math.max(0, num(s.labelMarginLeft ?? 3));
   const gapX = Math.max(0, num(s.labelGapX ?? 1)), gapY = Math.max(0, num(s.labelGapY ?? 1)), padding = Math.max(0, num(s.labelPadding ?? 1));
@@ -620,18 +634,19 @@ A.printLabels = () => {
 let invf = { q: '', st: '' };
 P.inventory = () => {
   const valuation = stockValueSummary();
-  view(`${hdr('Inventory', '<button class="btn" data-act="invCSV">Export CSV</button><button class="btn" data-act="stocktake">Stocktake</button>')}<div class="cards"><div class="card stat acc"><small>Stock value (recorded cost)</small><b>${money(valuation.value)}</b>${valuation.incomplete ? `<small class="b-bad">Incomplete: ${valuation.incomplete} cost record(s) need review</small>` : ''}</div><div class="card stat"><small>Total units</small><b>${db.products.reduce((a, p) => a + stockOf(p), 0)}</b></div><div class="card stat"><small>Low stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) > 0 && stockOf(p) <= (p.min ?? S().lowStock)).length}</b></div><div class="card stat"><small>Out of stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) <= 0).length}</b></div></div>
-<div class="filters"><input data-in="iq" placeholder="Search…" style="width:280px">${sel('ist', [['', 'All'], ['low', 'Low stock'], ['out', 'Out of stock']], invf.st)}</div><div id="list"></div><br><h3>Recent stock movements</h3>${tbl(['Date', 'Product', 'Type', '>Qty', 'Ref', 'User'], db.moves.slice(0, 40).map(m => `<tr><td>${dt(m.at)}</td><td>${esc(m.name)}</td><td>${m.type}</td><td class="r">${m.qty}</td><td>${esc(m.ref)} ${esc(m.note)}</td><td>${esc(m.user)}</td></tr>`))}`); drawInv();
+  view(`${hdr('Inventory', '<button class="btn" data-act="invCSV">Export CSV</button><button class="btn" data-act="stocktake">Stocktake</button>')}<div class="cards"><div class="card stat acc"><small>Stock value (recorded cost)</small><b>${money(valuation.value)}</b>${valuation.incomplete ? `<small class="b-bad">Incomplete: ${valuation.incomplete} cost record(s) need review</small>` : ''}</div><div class="card stat"><small>Products in stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) > 0).length}</b></div><div class="card stat"><small>Low stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) > 0 && stockOf(p) <= (p.min ?? S().lowStock)).length}</b></div><div class="card stat"><small>Out of stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) <= 0).length}</b></div></div>
+<div class="filters"><input data-in="iq" placeholder="Search…" style="width:280px">${sel('ist', [['', 'All'], ['low', 'Low stock'], ['out', 'Out of stock']], invf.st)}</div><div id="list"></div><br><h3>Recent stock movements</h3>${tbl(['Date', 'Product', 'Type', '>Qty', 'Ref', 'User'], db.moves.slice(0, 40).map(m => { const unit = measureSymbol(prod(m.pid)?.unit || 'each'); return `<tr><td>${dt(m.at)}</td><td>${esc(m.name)}</td><td>${esc(m.type)}</td><td class="r">${formatMeasureQty(m.qty)} ${esc(unit)}</td><td>${esc(m.ref)} ${esc(m.note)}</td><td>${esc(m.user)}</td></tr>`; }))}`); drawInv();
 };
 function drawInv() { const q = invf.q.toLowerCase();
   const l = db.products.filter(p => p.active !== false && (!q || (p.name + p.sku + p.barcode).toLowerCase().includes(q)) && (invf.st === 'low' ? stockOf(p) > 0 && stockOf(p) <= (p.min ?? S().lowStock) : invf.st === 'out' ? stockOf(p) <= 0 : true));
-  $('#list').innerHTML = tbl(['Product', '>Stock', '>Min', '>Default cost', '>Recorded value', ''], l.slice(0, 300).map(p => { const value = productStockValue(p); return `<tr><td>${esc(p.name)}</td><td class="r">${stockOf(p)} ${measureUnit(p)}</td><td class="r">${p.min ?? S().lowStock} ${measureUnit(p)}</td><td class="r">${money(p.cost)} / ${measureUnit(p)}</td><td class="r">${money(value.value)}${value.incomplete ? `<br><small class="b-bad">${value.incomplete} missing / invalid</small>` : ''}</td><td class="r">${p.tracked ? '<span class="mut sm">per device</span>' : `<button class="btn btn-s" data-act="adjust" data-id="${p.id}">Adjust</button>`}</td></tr>`; })); }
+  $('#list').innerHTML = tbl(['Product', '>Stock', '>Min', '>Default cost', '>Recorded value', ''], l.slice(0, 300).map(p => { const value = productStockValue(p), unit = measureSymbol(measureUnit(p)); return `<tr><td>${esc(p.name)}</td><td class="r">${formatMeasureQty(stockOf(p))} ${esc(unit)}</td><td class="r">${formatMeasureQty(p.min ?? S().lowStock)} ${esc(unit)}</td><td class="r">${money(p.cost)} / ${esc(unit)}</td><td class="r">${money(value.value)}${value.incomplete ? `<br><small class="b-bad">${value.incomplete} missing / invalid</small>` : ''}</td><td class="r">${p.tracked ? '<span class="mut sm">per device</span>' : `<button class="btn btn-s" data-act="adjust" data-id="${p.id}">Adjust</button>`}</td></tr>`; })); }
 I.iq = v => { invf.q = v; drawInv(); }; I.ist = v => { invf.st = v; drawInv(); };
-A.adjust = id => { const p = prod(id); formModal('Adjust stock – ' + p.name, [{ k: 'qty', l: 'Change (+ add / − remove)', t: 'number', v: 0 }, { k: 'type', l: 'Reason', t: 'select', o: ['Correction', 'Damaged', 'Lost', 'Found', 'Expired/Obsolete', 'Other'] }, { k: 'note', l: 'Note', cls: 'full' }], v => {
-  if (!v.qty) return 'Enter a quantity'; if (p.stock + v.qty < 0) return 'Cannot go below zero'; p.stock += v.qty; move(p, v.qty, 'adjust:' + v.type, '', v.note); log('stock adjust', `${p.name} ${v.qty} (${v.type})`); save(); P.inventory(); }); };
+A.adjust = id => { const p = prod(id), baseUnit = measureUnit(p); formModal('Adjust stock – ' + p.name, [{ k: 'qty', l: 'Change (+ add / − remove)', t: 'number', v: 0 }, { k: 'unit', l: 'Measurement', t: 'select', v: baseUnit, o: measureOptions(baseUnit) }, { k: 'type', l: 'Reason', t: 'select', o: ['Correction', 'Damaged', 'Lost', 'Found', 'Expired/Obsolete', 'Other'] }, { k: 'note', l: 'Note', cls: 'full' }], v => {
+  const delta = POS_MEASUREMENTS.convert(v.qty, v.unit, baseUnit); if (!Number.isFinite(delta) || !delta) return 'Enter a valid non-zero quantity'; if (p.stock + delta < -1e-9) return 'Cannot go below zero'; if (baseUnit === 'each' && !Number.isInteger(p.stock + delta)) return 'Each-unit stock must remain a whole number'; const change = POS_MEASUREMENTS.round(delta); p.stock = POS_MEASUREMENTS.round(p.stock + change); move(p, change, 'adjust:' + v.type, '', v.note); log('stock adjust', `${p.name} ${change} ${measureSymbol(baseUnit)} (${v.type})`); save(); P.inventory(); }); };
 A.stocktake = () => { const l = db.products.filter(p => p.active !== false && !p.tracked);
-  modal('Stocktake – enter counted quantities', `<form>${tbl(['Product', 'System', 'Counted'], l.map(p => `<tr><td>${esc(p.name)}</td><td>${p.stock}</td><td><input name="c_${p.id}" type="number" style="width:90px" placeholder="skip"></td></tr>`))}</form>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="applyCount">Apply differences</button>`, true); };
+  modal('Stocktake – enter counted quantities', `<form>${tbl(['Product', 'System stock', 'Counted stock'], l.map(p => `<tr><td>${esc(p.name)}</td><td>${formatMeasureQty(p.stock)} ${esc(measureSymbol(measureUnit(p)))}</td><td><label><input name="c_${p.id}" type="number" min="0" step="${measureUnit(p) === 'each' ? '1' : 'any'}" style="width:110px" placeholder="skip"> ${esc(measureSymbol(measureUnit(p)))}</label></td></tr>`))}</form>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="applyCount">Apply differences</button>`, true); };
 A.applyCount = (id, el) => { const f = el.closest('.ov').querySelector('form'); let n = 0;
-  db.products.forEach(p => { const e = f.elements['c_' + p.id]; if (!e || e.value === '') return; const c = num(e.value), d = c - p.stock; if (d) { p.stock = c; move(p, d, 'stocktake', '', `counted ${c}`); n++; } });
+  const changes = []; for (const p of db.products) { const e = f.elements['c_' + p.id]; if (!e || e.value === '') continue; const c = Number(e.value); if (!Number.isFinite(c) || c < 0 || measureUnit(p) === 'each' && !Number.isInteger(c)) return toast(`${p.name}: enter a valid counted quantity in ${measureSymbol(measureUnit(p))}`,'err'); changes.push({ p, c: POS_MEASUREMENTS.round(c), d: POS_MEASUREMENTS.round(c - p.stock) }); }
+  changes.forEach(({ p, c, d }) => { if (d) { p.stock = c; move(p, d, 'stocktake', '', `counted ${c} ${measureSymbol(measureUnit(p))}`); n++; } });
   log('stocktake', n + ' differences'); save(); closeTop(); P.inventory(); toast(n + ' products adjusted'); };
-A.invCSV = (id, el) => downloadCSV('inventory.csv', () => csvRows(['Product', 'SKU', 'Stock', 'Default cost', 'Recorded value', 'Incomplete cost records'], db.products, p => { const value = productStockValue(p); return [p.name, p.sku, stockOf(p), p.cost, value.value, value.incomplete]; }), el);
+A.invCSV = (id, el) => downloadCSV('inventory.csv', () => csvRows(['Product', 'SKU', 'Stock', 'Unit', 'Default cost per unit', 'Recorded value', 'Incomplete cost records'], db.products, p => { const value = productStockValue(p); return [p.name, p.sku, stockOf(p), measureUnit(p), p.cost, value.value, value.incomplete]; }), el);
