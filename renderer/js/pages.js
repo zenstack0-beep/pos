@@ -28,6 +28,7 @@ P.dashboard = async () => {
   view(`${hdr('Dashboard', `<span class="mut">${new Date().toDateString()}</span>`)}
 <div class="filters"><label class="mut">From <input type="date" data-in="dashFrom" value="${esc(df.from)}"></label><label class="mut">To <input type="date" data-in="dashTo" value="${esc(df.to)}"></label><button class="btn" data-act="dashToday">Today</button><button class="btn" data-act="dashMonth">This month</button></div>
 ${period.incompleteCosts ? `<div class="card" role="alert" style="border-color:var(--bad);margin-bottom:12px"><b>Profit is incomplete:</b> ${period.incompleteCosts} sale or restocked-return cost record(s) in this period are missing or invalid. Review <button class="btn btn-s" data-act="nav" data-id="costHealth">Inventory Cost Health</button>.</div>` : ''}
+${period.incompleteAdjustmentCosts ? `<div class="card" role="alert" style="border-color:var(--bad);margin-bottom:12px"><b>Stock loss cost is incomplete:</b> ${period.incompleteAdjustmentCosts} stock adjustment record(s) in this period have no valid saved unit cost. Review <button class="btn btn-s" data-act="nav" data-id="costHealth">Inventory Cost Health</button>.</div>` : ''}
 <div class="cards">
 <div class="card stat acc"><small>Today's Sales</small><b>${money(td.netSales)}</b></div>
 <div class="card stat"><small>Transactions Today</small><b>${td.count}</b></div>
@@ -91,21 +92,17 @@ function saleUnitFloor(item, product, customer = ps.cust ? cust(ps.cust) : null)
   return floor;
 }
 function saleCostAssessment(items, totals) {
-  const netBeforeBillDiscount = items.reduce((sum, item) => sum + Math.max(0, num(item.qty) * num(item.price) - num(item.disc)), 0);
-  return items.map(item => {
-    const product = prod(item.pid), resolved = cartAcquisitionCost(item, product), lineNet = Math.max(0, num(item.qty) * num(item.price) - num(item.disc));
-    const billShare = netBeforeBillDiscount > 0 ? totals.billDisc * lineNet / netBeforeBillDiscount : 0;
+  const shares = POS_COSTING.billDiscountShares(items, totals.billDisc);
+  return items.map((item, index) => {
+    const product = prod(item.pid), resolved = cartAcquisitionCost(item, product), lineNet = POS_COSTING.saleLineNet(item);
+    const billShare = shares[index] || 0;
     const net = r2(lineNet - billShare), cost = resolved.value === null ? null : r2(resolved.value * num(item.qty));
     return { item, product, state: resolved.state, cost, net, loss: cost === null ? null : r2(Math.max(0, cost - net)) };
   });
 }
 function belowCostLines(items, totals) { return saleCostAssessment(items, totals).filter(x => x.loss > 0.005); }
 function savedSaleGrossLoss(sale) {
-  const beforeBill = (sale.items || []).reduce((sum, i) => sum + Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0), 0);
-  return r2((sale.items || []).reduce((sum, i) => {
-    const line = Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0), bill = beforeBill > 0 ? Number(sale.billDisc || 0) * line / beforeBill : 0;
-    return sum + Math.max(0, Number(i.cost || 0) * Number(i.qty || 0) - (line - bill));
-  }, 0));
+  return r2(POS_COSTING.saleCostImpact(sale.items || [], sale.billDisc).reduce((sum, line) => sum + (line.loss || 0), 0));
 }
 function costApprovalFingerprint(items, totals) {
   return JSON.stringify({ lines: items.map(i => [i.pid, i.dev || '', num(i.qty), num(i.price), num(i.disc), cartAcquisitionCost(i, prod(i.pid)).value]), billDisc: totals.billDisc });
@@ -122,14 +119,14 @@ function posDiscountError(items, totals) {
     if (discount > lineGross + 0.005) return `Discount on ${product.name} cannot exceed its line total`;
     const resolved = cartAcquisitionCost(item, product);
     if (resolved.value === null) return `${product.name}: acquisition cost is ${resolved.state}. Verify the cost before selling.`;
-    const lineNet = lineGross - discount, floor = saleUnitFloor(item, product);
+    const lineNet = POS_COSTING.saleLineNet(item), floor = saleUnitFloor(item, product);
     if (lineNet + 0.005 < floor * qty) return `${product.name}: discounted price cannot be below ${money(floor)} per ${measureSymbol(measureUnit(product))}`;
     lineNets.push({ item, product, qty, lineNet, floor });
   }
 
-  const netBeforeBillDiscount = lineNets.reduce((sum, line) => sum + line.lineNet, 0);
-  for (const line of lineNets) {
-    const allocated = netBeforeBillDiscount > 0 ? requestedBillDiscount * line.lineNet / netBeforeBillDiscount : 0;
+  const shares = POS_COSTING.billDiscountShares(lineNets.map(line => line.item), requestedBillDiscount);
+  for (let index = 0; index < lineNets.length; index++) {
+    const line = lineNets[index], allocated = shares[index] || 0;
     if (line.lineNet - allocated + 0.005 < line.floor * line.qty) return `${line.product.name}: bill discount takes the price below ${money(line.floor)} per ${measureSymbol(measureUnit(line.product))}`;
   }
 
@@ -387,6 +384,11 @@ A.completeSaleAdjustment = async (id, costApproval = null) => {
   const oldDue=r2(Math.max(0,num(s.total)-num(s.paid))), newDue=r2(Math.max(0,t.total-num(s.paid))), dueDelta=r2(newDue-oldDue), customer=cust(s.customerId);
   if(dueDelta>0.005&&customer?.limit&&num(customer.balance)+dueDelta>customer.limit)return toast('Customer credit limit exceeded','err');
   const stockDeltas={}; for(const pid of new Set([...Object.keys(oldCounts),...Object.keys(newCounts)]))stockDeltas[pid]=(oldCounts[pid]||0)-(newCounts[pid]||0);
+  for (const [pid, delta] of Object.entries(stockDeltas)) if (delta > 0) {
+    const p = prod(pid), removed = original.filter(item => item.pid === pid && !item.dev), restoredQty = Math.min(delta, removed.reduce((sum, item) => sum + Number(item.qty || 0), 0));
+    if (restoredQty > 0 && !removed.every(item => POS_COSTING.validAmount(item.cost))) return toast(`Cannot restore ${p.name} to inventory: its original bill has an incomplete cost snapshot. Review Inventory Cost Health first.`, 'err');
+    if (num(p.stock) > 0 && !POS_COSTING.validAmount(averageCostOf(p))) return toast(`Cannot adjust ${p.name}: its current average cost is incomplete. Review Inventory Cost Health first.`, 'err');
+  }
   const revisedDevices=new Set(revised.filter(i=>i.dev).map(i=>i.dev));
   const removedDevices=original.filter(i=>i.dev&&!revisedDevices.has(i.dev));
   for(const i of revised.filter(i=>i.dev)){
@@ -395,7 +397,7 @@ A.completeSaleAdjustment = async (id, costApproval = null) => {
   for(const i of removedDevices){const p=prod(i.pid),d=p?.devs.find(x=>x.id===i.dev);if(!d||d.status!=='sold'||d.saleId!==s.id)return toast(`Device ${i.imei||i.dev} is no longer assigned to this invoice`,'err');}
   s.items=revised.map(i=>({pid:i.pid,name:i.name,unit:i.unit||measureUnit(prod(i.pid)),qty:i.qty,price:i.price,disc:i.disc,cost:i.cost,dev:i.dev,imei:i.imei,warrantyM:i.warrantyM,returned:i.returned||0}));
   s.itemsGross=t.gross;s.lineDisc=t.lineDisc;s.billDisc=t.billDisc;s.itemsNet=t.itemsNet;s.chargeLines=t.charges;s.tax=t.tax;s.total=t.total;
-  for(const [pid,delta] of Object.entries(stockDeltas)){const p=prod(pid);if(delta){p.stock=POS_MEASUREMENTS.round(p.stock+delta);move(p,-delta,'adjustment',s.no,reason);}}
+  for(const [pid,delta] of Object.entries(stockDeltas)){const p=prod(pid);if(delta){let unitCost=Number(averageCostOf(p));if(delta>0){const prior=original.filter(item=>item.pid===pid&&!item.dev), priorQty=prior.reduce((sum,item)=>sum+Number(item.qty||0),0), priorValue=prior.reduce((sum,item)=>sum+Number(item.qty||0)*Number(item.cost||0),0);unitCost=priorQty>0?priorValue/priorQty:unitCost;p.averageCost=POS_COSTING.movingAverage({quantity:num(p.stock),averageCost:Number(averageCostOf(p))||0,receivedQuantity:delta,receivedUnitCost:unitCost});p.cost=p.averageCost;delete p.costVerification;}p.stock=POS_MEASUREMENTS.round(p.stock+delta);move(p,-delta,'sale-adjustment',s.no,reason,{unitCost});}}
   for(const i of removedDevices){const p=prod(i.pid),d=p.devs.find(x=>x.id===i.dev);d.status='in';d.saleId='';d.soldAt='';d.warrantyEnd='';recount(p);move(p,1,'adjustment',s.no,reason||`Serialized device ${i.imei||i.dev} removed from bill`);}
   if(customer&&Math.abs(dueDelta)>0.005)customer.balance=r2(num(customer.balance)+dueDelta);
   s.change=r2(Math.max(0,num(s.paid)-s.total));const adjustment={at:nowISO(),user:me.name,reason,oldTotal:num(original.reduce((a,i)=>a+i.qty*i.price-i.disc,0)),newTotal:s.total,oldItems:original,newItems:s.items.map(i=>({...i})),dueDelta};s.adjustments=Array.isArray(s.adjustments)?s.adjustments:[];s.adjustments.push(adjustment);
@@ -412,10 +414,12 @@ A.approveSaleAdjustment = async (id, el) => {
 };
 A.voidSale = async id => {
   const s = db.sales.find(x => x.id === id); if (s.items.some(i => i.returned)) return toast('Sale has returns – cannot void', 'err');
+  for (const item of s.items) if (!item.dev && !POS_COSTING.validAmount(item.cost)) return toast(`Cannot void this sale safely: ${item.name} has no valid saved acquisition-cost snapshot. Review it in Inventory Cost Health first.`, 'err');
+  for (const item of s.items) { const p = prod(item.pid); if (!item.dev && num(p?.stock) > 0 && !POS_COSTING.validAmount(averageCostOf(p))) return toast(`Cannot void this sale safely: ${p?.name || item.name} has an incomplete current average cost. Review Inventory Cost Health first.`, 'err'); }
   if (!(await confirmDlg(`Void invoice ${s.no}? Stock will be restored.`))) return;
-  s.items.forEach(i => { const p = prod(i.pid); if (i.dev) { const d = p.devs.find(x => x.id === i.dev); d.status = 'in'; d.saleId = ''; recount(p); } else p.stock = POS_MEASUREMENTS.round(p.stock + i.qty); move(p, i.qty, 'void', s.no); });
+  s.items.forEach(i => { const p = prod(i.pid); if (i.dev) { const d = p.devs.find(x => x.id === i.dev); d.status = 'in'; d.saleId = ''; recount(p); } else { const avg = Number(averageCostOf(p)); p.averageCost = POS_COSTING.movingAverage({ quantity: num(p.stock), averageCost: avg, receivedQuantity: Number(i.qty), receivedValue: Number(i.cost) * Number(i.qty) }); p.cost = p.averageCost; p.stock = POS_MEASUREMENTS.round(p.stock + i.qty); delete p.costVerification; } move(p, i.qty, 'void', s.no, '', { unitCost: Number(i.cost) }); });
   const c = cust(s.customerId); if (c) c.balance = r2((c.balance || 0) - (s.total - s.paid));
-  s.status = 'void'; s.voidBy = me.name; log('void', s.no); save(); document.querySelectorAll('.ov').forEach(o => o.remove()); P.sales(); toast('Invoice voided');
+  s.status = 'void'; s.voidAt = nowISO(); s.voidBy = me.name; log('void', s.no); save(); document.querySelectorAll('.ov').forEach(o => o.remove()); P.sales(); toast('Invoice voided');
 };
 A.returnSale = id => {
   const s = db.sales.find(x => x.id === id); closeTop();
@@ -429,10 +433,15 @@ A.doReturn = (id, el) => {
   const ratio = s.itemsNet ? s.total / s.itemsNet : 1;
   s.items.forEach((i, n) => { const q = num(f.elements['q' + n]?.value); if (q <= 0 || q > i.qty - (i.returned || 0) || (measureUnit(prod(i.pid)) === 'each' && !Number.isInteger(q))) return; const amt = r2((i.qty * i.price - i.disc) / i.qty * q * ratio); refund += amt; items.push({ n, pid: i.pid, name: i.name, qty: q, amount: amt, cost: i.cost, dev: i.dev, imei: i.imei, restock: f.elements['r' + n].checked }); });
   if (!items.length) return toast('Enter a quantity to return', 'err');
+  for (const item of items) if (item.restock && !item.dev) {
+    const p = prod(item.pid);
+    if (!POS_COSTING.validAmount(item.cost)) return toast(`Cannot restock ${item.name}: the original bill has an incomplete acquisition-cost snapshot.`, 'err');
+    if (num(p?.stock) > 0 && !POS_COSTING.validAmount(averageCostOf(p))) return toast(`Cannot restock ${item.name}: its current average cost is incomplete. Review Inventory Cost Health first.`, 'err');
+  }
   refund = r2(refund); const tax = s.total ? r2(refund * s.tax / s.total) : 0;
   items.forEach(it => { const si = s.items[it.n], p = prod(it.pid); si.returned = (si.returned || 0) + it.qty;
-    if (it.dev) { const d = p.devs.find(x => x.id === it.dev); d.status = it.restock ? 'in' : 'returned'; recount(p); } else if (it.restock) p.stock = POS_MEASUREMENTS.round(p.stock + it.qty);
-    move(p, it.restock ? it.qty : 0, 'return', s.no, it.restock ? 'restocked' : 'not restocked (defective)'); });
+    if (it.dev) { const d = p.devs.find(x => x.id === it.dev); d.status = it.restock ? 'in' : 'returned'; recount(p); } else if (it.restock) { const avg = Number(averageCostOf(p)); p.averageCost = POS_COSTING.movingAverage({ quantity: num(p.stock), averageCost: avg, receivedQuantity: Number(it.qty), receivedValue: Number(it.cost) * Number(it.qty) }); p.cost = p.averageCost; p.stock = POS_MEASUREMENTS.round(p.stock + it.qty); delete p.costVerification; }
+    move(p, it.restock ? it.qty : 0, 'return', s.no, it.restock ? 'restocked' : 'not restocked (defective)', it.restock ? { unitCost: Number(it.cost) } : null); });
   if (method === 'Reduce customer balance') c.balance = r2((c.balance || 0) - refund);
   db.returns.push({ id: uid(), no: nextNo('ret', S().retPrefix), saleId: s.id, saleNo: s.no, at: nowISO(), day: ymd(), items, refund, tax, method, reason: f.elements.reason.value, user: me.name });
   log('return', s.no + ' ' + money(refund)); save(); document.querySelectorAll('.ov').forEach(o => o.remove()); toast('Return processed: ' + money(refund)); if ($('#list')) drawSales();
@@ -454,7 +463,7 @@ function drawProducts() {
     (pf.st === 'low' ? stockOf(p) <= (p.min ?? S().lowStock) && stockOf(p) > 0 : pf.st === 'out' ? stockOf(p) <= 0 : true) &&
     (!q || (p.name + p.sku + p.barcode + (p.brand || '') + (p.model || '') + p.devs.map(d => d.imei + d.imei2).join()).toLowerCase().includes(q)));
   const shown = l.slice(0, 300);
-  $('#list').innerHTML = `<p class="mut">${l.length} products · ${picked.size} selected</p>` + tbl(['!<input type="checkbox" data-in="pickAll" aria-label="Select all filtered products" title="Select all filtered products">', 'Product', 'Category', 'Barcode', '>Cost', '>Price', '>Stock', ''], shown.map(p => { const unit = measureSymbol(measureUnit(p)); return `<tr><td><input type="checkbox" data-in="pick" data-n="${p.id}" ${picked.has(p.id) ? 'checked' : ''}></td><td><b>${esc(p.name)}</b><br><small class="mut">${esc(p.brand || '')} ${esc(p.model || '')} · ${esc(p.sku)}</small></td><td>${esc(p.category || '')}</td><td>${esc(p.barcode)}</td><td class="r">${money(p.cost)} / ${esc(unit)}</td><td class="r">${money(p.price)} / ${esc(unit)}</td><td class="r"><span class="badge ${stockOf(p) <= 0 ? 'b-bad' : stockOf(p) <= (p.min ?? S().lowStock) ? 'b-warn' : 'b-ok'}">${formatMeasureQty(stockOf(p))} ${esc(unit)}</span></td><td class="r" style="white-space:nowrap">${p.tracked ? `<button class="btn btn-s" data-act="devices" data-id="${p.id}">IMEI</button> ` : ''}<button class="btn btn-s" data-act="hist" data-id="${p.id}">History</button> <button class="btn btn-s" data-act="editProd" data-id="${p.id}">Edit</button> <button class="btn btn-s" data-act="dupProd" data-id="${p.id}">Copy</button> <button class="btn btn-s btn-d" data-act="delProd" data-id="${p.id}">Delete</button> <button class="btn btn-s btn-d" data-act="archProd" data-id="${p.id}">${p.active === false ? 'Restore' : 'Archive'}</button></td></tr>`; }));
+  $('#list').innerHTML = `<p class="mut">${l.length} products · ${picked.size} selected</p>` + tbl(['!<input type="checkbox" data-in="pickAll" aria-label="Select all filtered products" title="Select all filtered products">', 'Product', 'Category', 'Barcode', '>Average cost', '>Last purchase', '>Price', '>Stock', ''], shown.map(p => { const unit = measureSymbol(measureUnit(p)); return `<tr><td><input type="checkbox" data-in="pick" data-n="${p.id}" ${picked.has(p.id) ? 'checked' : ''}></td><td><b>${esc(p.name)}</b><br><small class="mut">${esc(p.brand || '')} ${esc(p.model || '')} · ${esc(p.sku)}${p.tracked ? ' · specific identification' : ' · moving average'}</small></td><td>${esc(p.category || '')}</td><td>${esc(p.barcode)}</td><td class="r">${p.tracked ? 'per device' : `${money(averageCostOf(p))} / ${esc(unit)}`}</td><td class="r">${p.lastPurchaseCost == null ? '—' : `${money(p.lastPurchaseCost)} / ${esc(unit)}`}</td><td class="r">${money(p.price)} / ${esc(unit)}</td><td class="r"><span class="badge ${stockOf(p) <= 0 ? 'b-bad' : stockOf(p) <= (p.min ?? S().lowStock) ? 'b-warn' : 'b-ok'}">${formatMeasureQty(stockOf(p))} ${esc(unit)}</span></td><td class="r" style="white-space:nowrap">${p.tracked ? `<button class="btn btn-s" data-act="devices" data-id="${p.id}">IMEI</button> ` : ''}<button class="btn btn-s" data-act="hist" data-id="${p.id}">History</button> <button class="btn btn-s" data-act="editProd" data-id="${p.id}">Edit</button> <button class="btn btn-s" data-act="dupProd" data-id="${p.id}">Copy</button> <button class="btn btn-s btn-d" data-act="delProd" data-id="${p.id}">Delete</button> <button class="btn btn-s btn-d" data-act="archProd" data-id="${p.id}">${p.active === false ? 'Restore' : 'Archive'}</button></td></tr>`; }));
   const selectAll = $('#list [data-in="pickAll"]');
   if (selectAll) {
     const selectedCount = l.filter(p => picked.has(p.id)).length;
@@ -477,11 +486,11 @@ const prodFields = (p = {}) => [
   { k: 'name', l: 'Product name', v: p.name, req: 1, cls: 'full' }, { k: 'brand', l: 'Brand', t: 'select', v: p.brand, o: ['', ...db.brands] }, { k: 'category', l: 'Category', t: 'select', v: p.category, o: ['', ...db.categories] },
   { k: 'model', l: 'Model / Variant (e.g. 8GB/256GB Black)', v: p.model }, { k: 'sku', l: 'SKU (blank = auto)', v: p.sku }, { k: 'barcode', l: 'Barcode (blank = auto)', v: p.barcode },
   { k: 'unit', l: 'Base stock and pricing unit', t: 'select', v: measureUnit(p), o: allMeasureOptions },
-  { k: 'cost', l: 'Acquisition cost (per base unit)', t: 'number', v: p.cost ?? 0, req: 1 }, { k: 'price', l: 'Selling price (per base unit)', t: 'number', v: p.price ?? 0, req: 1 }, { k: 'wholesale', l: 'Wholesale price (per base unit)', t: 'number', v: p.wholesale ?? 0 }, { k: 'minPrice', l: 'Minimum selling price (per base unit)', t: 'number', v: p.minPrice ?? 0 },
+  { k: 'defaultCost', l: 'Default acquisition cost for new stock (per base unit)', t: 'number', v: defaultCostOf(p) ?? 0, req: 1 }, { k: 'price', l: 'Selling price (per base unit)', t: 'number', v: p.price ?? 0, req: 1 }, { k: 'wholesale', l: 'Wholesale price (per base unit)', t: 'number', v: p.wholesale ?? 0 }, { k: 'minPrice', l: 'Minimum selling price (per base unit)', t: 'number', v: p.minPrice ?? 0 },
   ...(p.id ? [] : [{ k: 'stock', l: 'Opening stock (in selected unit)', t: 'number', v: 0 }]), { k: 'min', l: 'Low-stock level (selected unit)', t: 'number', v: p.min ?? S().lowStock }, { k: 'warranty', l: 'Warranty (months)', t: 'number', v: p.warranty ?? 0 },
   { k: 'tracked', l: 'Track by IMEI / serial number (phones, watches)', t: 'checkbox', v: p.tracked, cls: 'full' }, { k: 'notes', l: 'Notes', t: 'textarea', v: p.notes, cls: 'full' }];
 async function saveProduct(p, v) {
-  if (![v.cost, v.price, v.wholesale, v.minPrice].every(x => Number.isFinite(x) && x >= 0)) return 'Costs and selling prices must be valid non-negative amounts. Enter zero only when it is intentional.';
+  if (![v.defaultCost, v.price, v.wholesale, v.minPrice].every(x => Number.isFinite(x) && x >= 0)) return 'Costs and selling prices must be valid non-negative amounts. Enter zero only when it is intentional.';
   if (!POS_MEASUREMENTS.resolve(v.unit)) return 'Choose a valid stock unit';
   if (!Number.isFinite(num(v.min)) || num(v.min) < 0 || (!p.id && (!Number.isFinite(num(v.stock)) || num(v.stock) < 0))) return 'Opening stock and low-stock level must be valid non-negative quantities.';
   if (v.tracked && v.unit !== 'each') return 'IMEI/serial tracked products must use Each';
@@ -490,27 +499,31 @@ async function saveProduct(p, v) {
   if (p.id && measureUnit(p) !== v.unit && (stockOf(p) !== 0 || hasUnitHistory)) return 'This product has stock or transaction history. Create a new product to use a different base unit.';
   if (p.id && !!p.tracked !== !!v.tracked && (stockOf(p) > 0 || db.sales.some(s => s.items.some(i => i.pid === p.id)) || db.purchases.some(x => x.lines?.some(i => i.pid === p.id)))) return 'This product has stock or transaction history. Do not change its serial-tracking type; create a new product instead.';
   if (v.unit === 'each' && (!Number.isInteger(num(v.min)) || (!p.id && !Number.isInteger(num(v.stock))))) return 'Each-unit stock quantities must be whole numbers';
-  if (p.id && Number(p.cost) !== Number(v.cost) && stockOf(p) > 0) {
+  if (p.id && Number(defaultCostOf(p)) !== Number(v.defaultCost) && stockOf(p) > 0) {
     let explanation;
     if (p.tracked) {
-      const inStock = p.devs.filter(d => d.status === 'in'), byCost = new Map();
-      for (const d of inStock) { const key = costState(d.cost) === 'valid' || costState(d.cost) === 'zero' ? money(d.cost) : `Cost ${costState(d.cost)}`; byCost.set(key, (byCost.get(key) || 0) + 1); }
-      const costList = [...byCost].map(([cost, qty]) => `${qty} device(s): ${cost}`).join('\n') || 'No in-stock devices';
-      explanation = `${p.name}\nDefault product cost: ${money(p.cost)} → ${money(v.cost)}\nExisting inventory: ${inStock.length} device(s)\n${costList}\n\nThis changes the default for future entries only. Existing device acquisition costs, sales and inventory valuation stay unchanged. Use Inventory Cost Health to correct a verified device cost.`;
+      const inStock = p.devs.filter(d => d.status === 'in');
+      const costList = inStock.map(d => `${d.imei || d.id}: ${costState(d.cost) === 'valid' || costState(d.cost) === 'zero' ? money(d.cost) : `Cost ${costState(d.cost)}`}`).join('\n') || 'No in-stock devices';
+      explanation = `${p.name}\nDefault product cost: ${money(defaultCostOf(p))} → ${money(v.defaultCost)}\nExisting inventory: ${inStock.length} device(s)\n${costList}\n\nThis changes the default for future entries only. Existing device acquisition costs, sales and inventory valuation stay unchanged. Use Inventory Cost Health to correct a verified device cost.`;
     } else {
-      const currentValue = r2(stockOf(p) * num(p.cost)), newValue = r2(stockOf(p) * v.cost);
-      explanation = `${p.name}\nPrevious default cost: ${money(p.cost)}\nNew default cost: ${money(v.cost)}\nExisting inventory: ${stockOf(p)} ${measureUnit(p)}\nRecorded stock value: ${money(currentValue)} → ${money(newValue)}\n\nFor non-tracked stock, the existing weighted-average costing behaviour uses this product cost. Past sales keep their saved cost snapshots.`;
+      const currentValue = r2(stockOf(p) * num(averageCostOf(p)));
+      explanation = `${p.name}\nPrevious default cost: ${money(defaultCostOf(p))}\nNew default cost: ${money(v.defaultCost)}\nExisting average inventory cost: ${money(averageCostOf(p))} / ${measureUnit(p)}\nCurrent selling price: ${money(p.price)} / ${measureUnit(p)}\nExisting stock value remains ${money(currentValue)}\nExpected margin on new stock changes from ${money(num(p.price) - Number(defaultCostOf(p)))} to ${money(num(p.price) - Number(v.defaultCost))} per ${measureUnit(p)}.\n\nThis changes the default for new stock only. It does not revalue existing stock or rewrite past sale snapshots.`;
     }
     if (!(await confirmDlg(explanation, 'Update default cost'))) return false;
   }
   const dup = db.products.find(x => x.id !== p.id && v.barcode && x.barcode === v.barcode); if (dup) return 'Barcode already used by ' + dup.name;
   const dupS = db.products.find(x => x.id !== p.id && v.sku && x.sku === v.sku); if (dupS) return 'SKU already used by ' + dupS.name;
-  if (p.id && (p.price !== v.price || p.cost !== v.cost)) log('price change', `${p.name}: cost ${p.cost}→${v.cost}, price ${p.price}→${v.price}`);
+  if (p.id && (p.price !== v.price || Number(defaultCostOf(p)) !== Number(v.defaultCost))) log('price change', `${p.name}: default cost ${defaultCostOf(p)}→${v.defaultCost}, price ${p.price}→${v.price}`);
   const isNew = !p.id; if (isNew) { p.id = uid(); p.devs = []; p.stock = 0; p.active = true; p.created = nowISO(); db.products.push(p); }
   const { stock, ...rest } = v; Object.assign(p, rest);
+  p.costMethod = p.tracked ? 'specific-identification' : 'moving-weighted-average';
+  p.defaultCost = v.defaultCost;
+  if (isNew) p.averageCost = v.defaultCost;
+  else if (p.averageCost === undefined) p.averageCost = p.tracked ? null : p.cost;
+  p.cost = p.tracked ? v.defaultCost : (p.averageCost ?? v.defaultCost);
   if (!p.sku) { db.counters.sku++; p.sku = 'SKU' + String(db.counters.sku).padStart(5, '0'); }
   if (!p.barcode) p.barcode = newBarcode();
-  if (isNew && !p.tracked && stock > 0) { p.stock = stock; move(p, stock, 'opening', '', 'Opening stock'); }
+  if (isNew && !p.tracked && stock > 0) { p.stock = stock; move(p, stock, 'opening', '', 'Opening stock', { unitCost: p.averageCost }); }
   save(); P.products();
 }
 A.newProd = () => { const p = {}; formModal('New product', prodFields(), v => saveProduct(p, v), 'Create', true); };
@@ -554,7 +567,7 @@ A.delList = async id => {
   if (field && used) db.products.forEach(p => { if (p[field] === value) p[field] = ''; });
   db[k].splice(index, 1); log('list remove', `${k}: ${value}`); save(); closeTop(); A.manageLists();
 };
-A.expProd = (id, el) => downloadCSV('products.csv', () => csvRows(['name', 'sku', 'barcode', 'category', 'brand', 'model', 'cost', 'price', 'stock', 'min', 'tracked', 'unit'], db.products, p => [p.name, p.sku, p.barcode, p.category, p.brand, p.model, p.cost, p.price, stockOf(p), p.min, p.tracked ? 1 : 0, measureUnit(p)]), el);
+A.expProd = (id, el) => downloadCSV('products.csv', () => csvRows(['name', 'sku', 'barcode', 'category', 'brand', 'model', 'cost', 'defaultCost', 'averageCost', 'lastPurchaseCost', 'price', 'stock', 'min', 'tracked', 'unit'], db.products, p => [p.name, p.sku, p.barcode, p.category, p.brand, p.model, p.averageCost ?? p.cost, defaultCostOf(p), p.tracked ? '' : averageCostOf(p), p.lastPurchaseCost ?? '', p.price, stockOf(p), p.min, p.tracked ? 1 : 0, measureUnit(p)]), el);
 A.impProd = () => {
   modal('Import products (CSV)', `<p>Columns: <code>name,sku,barcode,category,brand,model,cost,price,stock,min,tracked,unit</code>. The unit column accepts any listed base unit ID (for example each, cm, m, ft, g, kg, mL, L, or ft2). Cost, price, stock, and minimum stock use that unit. Existing barcodes/SKUs are skipped, nothing is overwritten.</p>`, `<button class="btn" data-act="tplProd">Download template</button><button class="btn btn-p" data-act="pickProdCSV">Choose CSV file</button>`);
 };
@@ -571,10 +584,10 @@ A.pickProdCSV = () => pickFile('.csv', txt => {
     const rawUnit = g(r, 'unit') || 'each', unit = POS_MEASUREMENTS.resolve(rawUnit)?.id, tracked = ['1', 'true', 'yes'].includes(g(r, 'tracked').toLowerCase()); if (!unit || (tracked && unit !== 'each')) return errs.push(`Row ${i + 2}: unsupported unit for product – skipped`);
     if (unit === 'each' && (!Number.isInteger(min) || !tracked && !Number.isInteger(stock))) return errs.push(`Row ${i + 2}: Each-unit stock and minimum levels must be whole numbers – skipped`);
     if (tracked && stock > 0) return errs.push(`Row ${i + 2}: serial-tracked opening stock must be received with device records – skipped`);
-    const p = { id: uid(), name, sku: sk, barcode: bc, category: g(r, 'category'), brand: g(r, 'brand'), model: g(r, 'model'), cost, price, min, unit, tracked, devs: [], stock: 0, active: true, created: nowISO() };
+    const p = { id: uid(), name, sku: sk, barcode: bc, category: g(r, 'category'), brand: g(r, 'brand'), model: g(r, 'model'), cost, defaultCost: cost, averageCost: cost, lastPurchaseCost: null, costMethod: tracked ? 'specific-identification' : 'moving-weighted-average', price, min, unit, tracked, devs: [], stock: 0, active: true, created: nowISO() };
     if (!p.sku) { db.counters.sku++; p.sku = 'SKU' + String(db.counters.sku).padStart(5, '0'); } if (!p.barcode) p.barcode = newBarcode();
     if (g(r, 'category') && !db.categories.includes(p.category)) db.categories.push(p.category); if (p.brand && !db.brands.includes(p.brand)) db.brands.push(p.brand);
-    if (!p.tracked && stock > 0) { p.stock = stock; move(p, p.stock, 'opening', '', 'CSV import'); } db.products.push(p); ok++; });
+    if (!p.tracked && stock > 0) { p.stock = stock; move(p, p.stock, 'opening', '', 'CSV import', { unitCost: p.averageCost }); } db.products.push(p); ok++; });
   save(); closeTop(); P.products(); modal('Import result', `<p><b>${ok}</b> imported, <b>${errs.length}</b> skipped.</p><pre style="white-space:pre-wrap">${esc(errs.join('\n'))}</pre>`);
 });
 
@@ -588,14 +601,16 @@ A.devices = id => {
     const sell = item ? (lineNet - (beforeBill > 0 ? Number(sale.billDisc || 0) * lineNet / beforeBill : 0)) / Math.max(1, Number(item.qty || 1)) : Number(p.price), profit = cost.value === null ? null : r2(sell - cost.value);
     return `<tr data-device-search="${esc(`${d.imei} ${d.imei2 || ''}`.toLowerCase())}"><td>${esc(d.imei)}</td><td>${esc(d.imei2 || '')}</td><td>${esc(d.status)}</td><td class="r">${cost.value === null ? `Missing / ${cost.state}` : money(cost.value)}</td><td class="r">${money(p.cost)}</td><td class="r">${money(sell)}${profit === null ? '' : `<br><small class="${profit < 0 ? 'b-bad' : 'mut'}">Expected ${profit < 0 ? 'loss' : 'profit'} ${money(Math.abs(profit))}</small>`}</td><td>${esc(d.purchase || 'Opening stock')}</td><td>${esc(sale?.no || '')}</td><td>${d.costHistory?.length || 0}</td><td><select data-in="devst" data-n="${p.id}|${d.id}">${st.map(x => `<option ${x === d.status ? 'selected' : ''}>${x}</option>`).join('')}</select></td></tr>`;
   }), 'No devices yet')}</div>
-<br><b>Add devices (one per line: IMEI or IMEI,IMEI2)</b><textarea id="newdevs" rows="4" style="width:100%" placeholder="356938035643809"></textarea><label class="f"><span>Unit cost for these devices (opening stock)</span><input id="devcost" type="number" min="0" step="0.01" required value="${p.cost}"></label>`, `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="addDevs" data-id="${id}">Add devices</button>`, true);
+<br><b>Add devices (one per line: IMEI or IMEI,IMEI2)</b><textarea id="newdevs" rows="4" style="width:100%" placeholder="356938035643809"></textarea><label class="f"><span>Unit cost for these devices (opening stock)</span><input id="devcost" type="number" min="0" step="0.01" required value="${defaultCostOf(p)}"></label><label class="f"><span>Cost verification reason (required if zero)</span><input id="devreason" maxlength="500" placeholder="Supplier invoice or other evidence"></label>`, `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="addDevs" data-id="${id}">Add devices</button>`, true);
   ov.dataset.productId = p.id;
 };
 I.devsearch = (v, el) => { const ov = el.closest('.ov'), p = prod(el.dataset.n); if (!ov || !p) return; const q = v.toLowerCase(); ov.querySelectorAll('[data-device-search]').forEach(row => { row.hidden = !row.dataset.deviceSearch.includes(q); }); };
 I.devst = (v, el) => { const [pid, did] = el.dataset.n.split('|'), p = prod(pid), d = p.devs.find(x => x.id === did); if (d.voidPurchase) { el.value = d.status; return toast(`Device ${d.imei} was removed with voided purchase ${d.voidPurchase}`, 'err'); } log('device status', `${d.imei}: ${d.status}→${v}`); d.status = v; recount(p); move(p, 0, 'device-status', d.imei, v); save(); };
 A.addDevs = id => { const p = prod(id), r = parseDevices($('#newdevs').value); if (r.errors.length) return toast(r.errors.join('; '), 'err');
   const raw = $('#devcost').value, cost = Number(raw); if (raw === '' || !Number.isFinite(cost) || cost < 0) return toast('Enter a valid non-negative unit cost. Use zero only when it is intentional.', 'err');
-  r.items.forEach(x => p.devs.push({ id: uid(), imei: x.imei, imei2: x.imei2, status: 'in', cost, at: nowISO() })); recount(p); if (r.items.length) move(p, r.items.length, 'opening', '', 'Devices added'); log('devices added', p.name + ' x' + r.items.length); save(); closeTop(); A.devices(id); drawProducts && $('#list') && drawProducts(); };
+  const reason = ($('#devreason')?.value || '').trim(); if (cost === 0 && (!['owner', 'manager'].includes(me?.role) || !reason)) return toast('A manager or owner must verify zero-cost devices and enter the supporting reason.', 'err');
+  const at = nowISO(), verification = cost === 0 ? { kind: 'zero-cost-confirmation', value: 0, at, user: me.name, reason } : null;
+  r.items.forEach(x => p.devs.push({ id: uid(), imei: x.imei, imei2: x.imei2, status: 'in', cost, at, ...(verification ? { costVerification: verification } : {}) })); recount(p); if (r.items.length) move(p, r.items.length, 'opening', '', 'Devices added', { unitCost: cost, ...(verification ? { costReview: { at, user: me.name, userId: me.id || '', role: me.role, reason, deviceImeis: r.items.map(x => x.imei) } } : {}) }); log('devices added', p.name + ' x' + r.items.length); save(); closeTop(); A.devices(id); drawProducts && $('#list') && drawProducts(); };
 
 /* ================= BARCODE LABELS ================= */
 let lq = {};
@@ -639,14 +654,17 @@ P.inventory = () => {
 };
 function drawInv() { const q = invf.q.toLowerCase();
   const l = db.products.filter(p => p.active !== false && (!q || (p.name + p.sku + p.barcode).toLowerCase().includes(q)) && (invf.st === 'low' ? stockOf(p) > 0 && stockOf(p) <= (p.min ?? S().lowStock) : invf.st === 'out' ? stockOf(p) <= 0 : true));
-  $('#list').innerHTML = tbl(['Product', '>Stock', '>Min', '>Default cost', '>Recorded value', ''], l.slice(0, 300).map(p => { const value = productStockValue(p), unit = measureSymbol(measureUnit(p)); return `<tr><td>${esc(p.name)}</td><td class="r">${formatMeasureQty(stockOf(p))} ${esc(unit)}</td><td class="r">${formatMeasureQty(p.min ?? S().lowStock)} ${esc(unit)}</td><td class="r">${money(p.cost)} / ${esc(unit)}</td><td class="r">${money(value.value)}${value.incomplete ? `<br><small class="b-bad">${value.incomplete} missing / invalid</small>` : ''}</td><td class="r">${p.tracked ? '<span class="mut sm">per device</span>' : `<button class="btn btn-s" data-act="adjust" data-id="${p.id}">Adjust</button>`}</td></tr>`; })); }
+  $('#list').innerHTML = tbl(['Product', '>Stock', '>Average cost', '>Last purchase', '>Recorded value', ''], l.slice(0, 300).map(p => { const value = productStockValue(p), unit = measureSymbol(measureUnit(p)); return `<tr><td>${esc(p.name)}</td><td class="r">${formatMeasureQty(stockOf(p))} ${esc(unit)}</td><td class="r">${p.tracked ? 'per device' : `${money(averageCostOf(p))} / ${esc(unit)}`}</td><td class="r">${p.lastPurchaseCost == null ? '—' : `${money(p.lastPurchaseCost)} / ${esc(unit)}`}</td><td class="r">${money(value.value)}${value.incomplete ? `<br><small class="b-bad">${value.incomplete} missing / invalid</small>` : ''}</td><td class="r">${p.tracked ? '<span class="mut sm">per device</span>' : `<button class="btn btn-s" data-act="adjust" data-id="${p.id}">Adjust</button>`}</td></tr>`; })); }
 I.iq = v => { invf.q = v; drawInv(); }; I.ist = v => { invf.st = v; drawInv(); };
-A.adjust = id => { const p = prod(id), baseUnit = measureUnit(p); formModal('Adjust stock – ' + p.name, [{ k: 'qty', l: 'Change (+ add / − remove)', t: 'number', v: 0 }, { k: 'unit', l: 'Measurement', t: 'select', v: baseUnit, o: measureOptions(baseUnit) }, { k: 'type', l: 'Reason', t: 'select', o: ['Correction', 'Damaged', 'Lost', 'Found', 'Expired/Obsolete', 'Other'] }, { k: 'note', l: 'Note', cls: 'full' }], v => {
-  const delta = POS_MEASUREMENTS.convert(v.qty, v.unit, baseUnit); if (!Number.isFinite(delta) || !delta) return 'Enter a valid non-zero quantity'; if (p.stock + delta < -1e-9) return 'Cannot go below zero'; if (baseUnit === 'each' && !Number.isInteger(p.stock + delta)) return 'Each-unit stock must remain a whole number'; const change = POS_MEASUREMENTS.round(delta); p.stock = POS_MEASUREMENTS.round(p.stock + change); move(p, change, 'adjust:' + v.type, '', v.note); log('stock adjust', `${p.name} ${change} ${measureSymbol(baseUnit)} (${v.type})`); save(); P.inventory(); }); };
+A.adjust = id => { const p = prod(id), baseUnit = measureUnit(p); formModal('Adjust stock – ' + p.name, [{ k: 'qty', l: 'Change (+ add / − remove)', t: 'number', v: 0 }, { k: 'unit', l: 'Measurement', t: 'select', v: baseUnit, o: measureOptions(baseUnit) }, { k: 'unitCost', l: 'Unit cost for added stock (base unit)', t: 'number', v: averageCostOf(p) ?? defaultCostOf(p) ?? 0 }, { k: 'type', l: 'Reason', t: 'select', o: ['Correction', 'Damaged', 'Lost', 'Found', 'Expired/Obsolete', 'Other'] }, { k: 'note', l: 'Note (required for unusual or zero cost)', cls: 'full' }], v => {
+  const delta = POS_MEASUREMENTS.convert(v.qty, v.unit, baseUnit); if (!Number.isFinite(delta) || !delta) return 'Enter a valid non-zero quantity'; if (p.stock + delta < -1e-9) return 'Cannot go below zero'; if (baseUnit === 'each' && !Number.isInteger(p.stock + delta)) return 'Each-unit stock must remain a whole number'; const change = POS_MEASUREMENTS.round(delta), before = num(averageCostOf(p));
+  let costReview = null; const priorCostVerification = p.costVerification;
+  if (change > 0) { if (num(p.stock) > 0 && !POS_COSTING.validAmount(averageCostOf(p))) return 'Verify the existing average cost before adding stock'; if (!POS_COSTING.validAmount(v.unitCost)) return 'Enter a valid non-negative cost for added stock'; const baseline = num(p.stock) > 0 ? averageCostOf(p) : defaultCostOf(p), zeroNeedsReview = Number(v.unitCost) === 0 && Number(p.costVerification?.value) !== 0, unusual = zeroNeedsReview || POS_COSTING.abnormalVariance(baseline, v.unitCost, 30); if (unusual) { if (!['owner', 'manager'].includes(me?.role)) return 'Only a manager or owner can verify an unusual or zero stock cost'; if (!String(v.note || '').trim()) return 'A manager or owner must enter the invoice or count evidence in Note'; const at = nowISO(); costReview = { at, user: me.name, userId: me.id || '', role: me.role, reason: v.note.trim() }; } const next = POS_COSTING.movingAverage({ quantity: num(p.stock), averageCost: before, receivedQuantity: change, receivedUnitCost: v.unitCost }); if (!Number.isFinite(next)) return 'Could not calculate the new average cost'; p.averageCost = next; p.cost = next; delete p.costVerification; if (next === 0 && Number(v.unitCost) === 0 && (costReview || Number(priorCostVerification?.value) === 0)) p.costVerification = costReview ? { kind: 'zero-cost-confirmation', value: 0, at: costReview.at, user: me.name, reason: costReview.reason } : priorCostVerification; }
+  p.stock = POS_MEASUREMENTS.round(p.stock + change); move(p, change, 'adjust:' + v.type, '', v.note, { unitCost: change > 0 ? Number(v.unitCost) : before, ...(costReview ? { costReview } : {}) }); log('stock adjust', `${p.name} ${change} ${measureSymbol(baseUnit)} (${v.type})`); save(); P.inventory(); }); };
 A.stocktake = () => { const l = db.products.filter(p => p.active !== false && !p.tracked);
   modal('Stocktake – enter counted quantities', `<form>${tbl(['Product', 'System stock', 'Counted stock'], l.map(p => `<tr><td>${esc(p.name)}</td><td>${formatMeasureQty(p.stock)} ${esc(measureSymbol(measureUnit(p)))}</td><td><label><input name="c_${p.id}" type="number" min="0" step="${measureUnit(p) === 'each' ? '1' : 'any'}" style="width:110px" placeholder="skip"> ${esc(measureSymbol(measureUnit(p)))}</label></td></tr>`))}</form>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="applyCount">Apply differences</button>`, true); };
 A.applyCount = (id, el) => { const f = el.closest('.ov').querySelector('form'); let n = 0;
-  const changes = []; for (const p of db.products) { const e = f.elements['c_' + p.id]; if (!e || e.value === '') continue; const c = Number(e.value); if (!Number.isFinite(c) || c < 0 || measureUnit(p) === 'each' && !Number.isInteger(c)) return toast(`${p.name}: enter a valid counted quantity in ${measureSymbol(measureUnit(p))}`,'err'); changes.push({ p, c: POS_MEASUREMENTS.round(c), d: POS_MEASUREMENTS.round(c - p.stock) }); }
-  changes.forEach(({ p, c, d }) => { if (d) { p.stock = c; move(p, d, 'stocktake', '', `counted ${c} ${measureSymbol(measureUnit(p))}`); n++; } });
+  const changes = []; for (const p of db.products) { const e = f.elements['c_' + p.id]; if (!e || e.value === '') continue; const c = Number(e.value); if (!Number.isFinite(c) || c < 0 || measureUnit(p) === 'each' && !Number.isInteger(c)) return toast(`${p.name}: enter a valid counted quantity in ${measureSymbol(measureUnit(p))}`,'err'); const counted = POS_MEASUREMENTS.round(c), d = POS_MEASUREMENTS.round(counted - p.stock); let cost = averageCostOf(p); if (d > 0 && !POS_COSTING.validAmount(cost)) { if (num(p.stock) > 0 || !POS_COSTING.validAmount(defaultCostOf(p))) return toast(`${p.name}: verify an acquisition cost before adding the counted stock.`,'err'); cost = defaultCostOf(p); } if (d > 0 && Number(cost) === 0 && Number(p.costVerification?.value) !== 0) return toast(`${p.name}: use Adjust stock to add this zero-cost quantity with an authorized verification reason.`,'err'); changes.push({ p, c: counted, d, cost }); }
+  changes.forEach(({ p, c, d, cost }) => { if (d) { const priorVerification = p.costVerification; p.stock = c; if (d > 0) { p.averageCost = POS_COSTING.movingAverage({ quantity: c - d, averageCost: Number(cost), receivedQuantity: d, receivedUnitCost: cost }); p.cost = p.averageCost; delete p.costVerification; if (p.averageCost === 0 && Number(cost) === 0 && Number(priorVerification?.value) === 0) p.costVerification = priorVerification; } move(p, d, 'stocktake', '', `counted ${c} ${measureSymbol(measureUnit(p))}; added units valued at current average cost`, { unitCost: cost }); n++; } });
   log('stocktake', n + ' differences'); save(); closeTop(); P.inventory(); toast(n + ' products adjusted'); };
-A.invCSV = (id, el) => downloadCSV('inventory.csv', () => csvRows(['Product', 'SKU', 'Stock', 'Unit', 'Default cost per unit', 'Recorded value', 'Incomplete cost records'], db.products, p => { const value = productStockValue(p); return [p.name, p.sku, stockOf(p), measureUnit(p), p.cost, value.value, value.incomplete]; }), el);
+A.invCSV = (id, el) => downloadCSV('inventory.csv', () => csvRows(['Product', 'SKU', 'Stock', 'Unit', 'Average cost per unit', 'Last purchase cost', 'Default acquisition cost', 'Recorded value', 'Incomplete cost records'], db.products, p => { const value = productStockValue(p); return [p.name, p.sku, stockOf(p), measureUnit(p), p.tracked ? '' : averageCostOf(p), p.lastPurchaseCost ?? '', defaultCostOf(p), value.value, value.incomplete]; }), el);
