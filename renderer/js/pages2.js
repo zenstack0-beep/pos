@@ -21,7 +21,7 @@ A.paySup = id => { const s = sup(id); formModal('Pay supplier – ' + s.name, [{
 A.stmtSup = id => { const s = sup(id), rows = [...db.purchases.filter(p => p.supplier === id && p.status !== 'void' && !p.void).map(p => ({ at: p.at, d: `Purchase ${p.no} ${p.invoice || ''}`, dr: p.total, cr: 0 })), ...db.payments.filter(p => p.type === 'supplier' && p.party === id).map(p => ({ at: p.at, d: 'Payment ' + p.method, dr: 0, cr: p.amount }))].sort((a, b) => a.at.localeCompare(b.at));
   modal('Statement – ' + s.name, tbl(['Date', 'Details', '>Purchases', '>Paid'], rows.map(r => `<tr><td>${dt(r.at)}</td><td>${esc(r.d)}</td><td class="r">${r.dr ? money(r.dr) : ''}</td><td class="r">${r.cr ? money(r.cr) : ''}</td></tr>`)) + `<p class="b">Balance owed: ${money(s.balance)}</p>`, `<button class="btn btn-p" data-act="printStmt" data-id="${id}">Print</button>`, true); };
 A.printStmt = (id, el) => printHTML(`<h2>${esc(S().business)}</h2>` + el.closest('.modal').querySelector('.mb').innerHTML, 'table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ccc;padding:4px;text-align:left}.r{text-align:right}');
-A.supCSV = () => download('suppliers.csv', toCSV([['Name', 'Phone', 'Email', 'Balance'], ...db.suppliers.map(s => [s.name, s.phone, s.email, s.balance])]));
+A.supCSV = (id, el) => downloadCSV('suppliers.csv', () => csvRows(['Name', 'Phone', 'Email', 'Balance'], db.suppliers, s => [s.name, s.phone, s.email, s.balance]), el);
 
 /* ================= PURCHASES / GOODS RECEIVING ================= */
 let pnew = null;
@@ -130,7 +130,7 @@ A.payCus = id => { const c = cust(id); formModal('Payment from ' + c.name, [{ k:
   if (v.amount <= 0) return 'Invalid amount'; c.balance = r2(c.balance - v.amount); db.payments.push({ id: uid(), type: 'customer', party: id, amount: v.amount, method: v.method, note: v.note, at: nowISO(), day: ymd(), user: me.name }); log('customer payment', c.name + ' ' + v.amount); save(); P.customers(); }, 'Record payment'); };
 A.stmtCus = id => { const c = cust(id), rows = [...db.sales.filter(s => s.customerId === id && s.status === 'done').map(s => ({ at: s.at, d: 'Sale ' + s.no, a: s.total, k: 'dr' })), ...db.payments.filter(p => p.type === 'customer' && p.party === id).map(p => ({ at: p.at, d: 'Payment ' + p.method, a: p.amount, k: 'cr' }))].sort((a, b) => a.at.localeCompare(b.at));
   modal('History – ' + c.name, tbl(['Date', 'Details', '>Amount'], rows.map(r => `<tr><td>${dt(r.at)}</td><td>${esc(r.d)}</td><td class="r">${r.k === 'cr' ? '−' : ''}${money(r.a)}</td></tr>`)) + `<p class="b">Balance: ${money(c.balance)}</p>`, '', true); };
-A.cusCSV = () => download('customers.csv', toCSV([['Name', 'Phone', 'Email', 'Type', 'Balance'], ...db.customers.map(c => [c.name, c.phone, c.email, c.type, c.balance])]));
+A.cusCSV = (id, el) => downloadCSV('customers.csv', () => csvRows(['Name', 'Phone', 'Email', 'Type', 'Balance'], db.customers, c => [c.name, c.phone, c.email, c.type, c.balance]), el);
 
 /* ================= EXPENSES ================= */
 let ef = { from: monthStart(), to: ymd() };
@@ -187,7 +187,7 @@ A.newExp = () => {
   });
 };
 A.voidExp = async id => { if (!(await confirmDlg('Void this expense?'))) return; const e = db.expenses.find(x => x.id === id); e.void = true; log('expense void', e.desc + ' ' + e.amount); save(); drawExp(); };
-A.expCSV = () => download('expenses.csv', toCSV([['Date', 'Category', 'Description', 'Paid to', 'Method', 'Amount', 'Void'], ...expList().map(e => [e.date, e.cat, e.desc, e.to, e.method, e.amount, e.void ? 'yes' : ''])]));
+A.expCSV = (id, el) => downloadCSV('expenses.csv', () => csvRows(['Date', 'Category', 'Description', 'Paid to', 'Method', 'Amount', 'Void'], expList(), e => [e.date, e.cat, e.desc, e.to, e.method, e.amount, e.void ? 'yes' : '']), el);
 
 /* ================= CASH REGISTER ================= */
 function cashFlow(from, to) {
@@ -210,14 +210,15 @@ A.openShift = () => formModal('Open shift', [{ k: 'opening', l: 'Opening cash in
 A.closeShift = () => { const sh = db.shifts.find(s => !s.closeAt); formModal('Close shift', [{ k: 'counted', l: 'Counted cash in drawer', t: 'number', req: 1 }, { k: 'note', l: 'Notes' }], v => { const c = cashFlow(sh.openAt, nowISO()); Object.assign(sh, { closeAt: nowISO(), counted: v.counted, expected: r2(sh.opening + c.sales + c.custIn - c.refunds - c.exp - c.supOut), note: v.note }); sh.diff = r2(sh.counted - sh.expected); log('shift closed', 'diff ' + sh.diff); save(); P.register(); toast('Shift closed. Difference ' + money(sh.diff)); }, 'Close shift'); };
 
 /* ================= REPORTS ================= */
-let rf = { type: 'pl', from: monthStart(), to: ymd() };
+let rf = { type: 'pl', from: monthStart(), to: ymd(), page: 0 };
+const REPORT_PAGE_SIZE = 250, REPORT_PRINT_LIMIT = 2000;
 const RT = [['pl', 'Profit & Loss'], ['sales', 'Sales list'], ['daily', 'Daily sales'], ['products', 'Product-wise sales & profit'], ['cats', 'Category-wise'], ['brands', 'Brand-wise'], ['cashiers', 'Cashier-wise'], ['customers', 'Customer-wise'], ['methods', 'Payment methods'], ['returns', 'Returns'], ['stock', 'Stock valuation'], ['low', 'Low / out of stock'], ['dead', 'Slow-moving / dead stock (60 days)'], ['imei', 'IMEI inventory'], ['suppliers', 'Supplier balances'], ['receivables', 'Customer balances'], ['expenses', 'Expenses by category'], ['audit', 'Audit log']];
 function reportData() {
   const { type: t, from, to } = rf, sales = db.sales.filter(s => s.status === 'done' && s.day >= from && s.day <= to), M = true;
   const agg = (keyFn) => { const m = {}; sales.forEach(s => s.items.forEach(i => { const k = keyFn(i, s) || '-'; const x = m[k] = m[k] || { q: 0, rev: 0, cost: 0 }; x.q += i.qty; x.rev += i.qty * i.price - i.disc; x.cost += i.qty * i.cost; })); return Object.entries(m).map(([k, x]) => [k, x.q, r2(x.rev), r2(x.cost), r2(x.rev - x.cost)]).sort((a, b) => b[2] - a[2]); };
   const aggCols = n => [{ h: n }, { h: 'Qty' }, { h: 'Revenue', m: M }, { h: 'Cost', m: M }, { h: 'Profit', m: M }];
   switch (t) {
-    case 'pl': { const s = stats(from, to); return { cols: [{ h: 'Item' }, { h: 'Amount', m: M }], rows: [['Gross sales (before discount)', s.gross], ['Less: discounts', -s.disc], ['Less: returns & refunds (excluding tax)', -s.returns], ['Net sales tax collected (excluded from profit)', s.tax], ['NET SALES (excl. tax)', s.netSales], ['Cost of goods sold (recorded cost basis)', -s.cogs], ['GROSS PROFIT', s.gp], ['Operating expenses', -s.exp], ['NET OPERATING RESULT', s.net]], note: `COGS uses the cost saved on each completed sale; restocked returns reverse their saved cost. Tax is excluded from profit. ${s.incompleteCosts ? `Profit is incomplete: ${s.incompleteCosts} cost record(s) are missing or invalid. ` : ''}${s.lossSales.length ? `Loss-making invoices: ${s.lossSales.map(x => x.no).join(', ')}.` : ''}` }; }
+    case 'pl': { const s = stats(from, to); return { summary: s, cols: [{ h: 'Item' }, { h: 'Amount', m: M }], rows: [['Gross sales (before discount)', s.gross], ['Less: discounts', -s.disc], ['Less: returns & refunds (excluding tax)', -s.returns], ['Net sales tax collected (excluded from profit)', s.tax], ['NET SALES (excl. tax)', s.netSales], ['Cost of goods sold (recorded cost basis)', -s.cogs], ['GROSS PROFIT', s.gp], ['Operating expenses', -s.exp], ['NET OPERATING RESULT', s.net]], note: `COGS uses the cost saved on each completed sale; restocked returns reverse their saved cost. Tax is excluded from profit. ${s.incompleteCosts ? `Profit is incomplete: ${s.incompleteCosts} cost record(s) are missing or invalid. ` : ''}${s.lossSales.length ? `Loss-making invoices: ${s.lossSales.map(x => x.no).join(', ')}.` : ''}` }; }
     case 'sales': return { cols: [{ h: 'Invoice' }, { h: 'Date' }, { h: 'Customer' }, { h: 'Cashier' }, { h: 'Total', m: M }], rows: sales.map(s => [s.no, s.day, cust(s.customerId)?.name || 'Walk-in', s.user, s.total]) };
     case 'daily': { const m = {}; sales.forEach(s => { m[s.day] = m[s.day] || [0, 0]; m[s.day][0]++; m[s.day][1] += s.total; }); return { cols: [{ h: 'Date' }, { h: 'Invoices' }, { h: 'Sales', m: M }], rows: Object.entries(m).sort().map(([d, v]) => [d, v[0], r2(v[1])]) }; }
     case 'products': return { cols: aggCols('Product'), rows: agg(i => i.name) };
@@ -237,13 +238,41 @@ function reportData() {
     case 'audit': return { cols: [{ h: 'Time' }, { h: 'User' }, { h: 'Action' }, { h: 'Detail' }], rows: db.audit.slice(0, 500).map(a => [dt(a.at), a.user, a.action, a.detail]) };
   }
 }
-P.reports = () => { view(`${hdr('Reports', '<button class="btn" data-act="repCSV">Export CSV</button><button class="btn btn-p" data-act="repPrint">🖨 Print / PDF</button>')}<div class="filters">${sel('rtype', RT, rf.type)}<label class="mut">From <input type="date" data-in="rfrom" value="${rf.from}"></label><label class="mut">To <input type="date" data-in="rto" value="${rf.to}"></label><button class="btn" data-act="repToday">Today</button><button class="btn" data-act="repMonth">This month</button></div><div id="list"></div>`); drawRep(); };
-const repTable = () => { const r = reportData(); return { r, html: (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), r.rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) }; };
-function drawRep() { const r = reportData(), summary = rf.type === 'pl' ? stats(rf.from, rf.to) : null; $('#list').innerHTML = (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), r.rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) + (summary?.lossSales.length ? `<h3>Loss-making transactions</h3>${tbl(['Invoice', 'Date', 'Products', '>Cost loss after discounts', ''], summary.lossSales.map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}` : ''); }
-I.rtype = v => { rf.type = v; drawRep(); }; I.rfrom = v => { rf.from = v; drawRep(); }; I.rto = v => { rf.to = v; drawRep(); };
-A.repToday = () => { rf.from = rf.to = ymd(); P.reports(); }; A.repMonth = () => { rf.from = monthStart(); rf.to = ymd(); P.reports(); };
-A.repCSV = () => { const r = reportData(); download(`report_${rf.type}_${rf.from}_${rf.to}.csv`, toCSV([r.cols.map(c => c.h), ...r.rows])); };
-A.repPrint = () => printHTML(`<h2>${esc(S().business)} – ${RT.find(x => x[0] === rf.type)[1]}</h2><p>${rf.from} to ${rf.to}</p>` + repTable().html, 'table{width:100%;border-collapse:collapse;font-size:12px}td,th{border-bottom:1px solid #ccc;padding:4px;text-align:left}.r{text-align:right}th.r{text-align:right}', 'Report');
+let reportCacheKey = '', reportCache = null;
+function currentReportData() {
+  const key = `${rf.type}\u0000${rf.from}\u0000${rf.to}`;
+  if (!reportCache || reportCacheKey !== key) { reportCache = reportData(); reportCacheKey = key; }
+  return reportCache;
+}
+P.reports = () => { reportCache = null; view(`${hdr('Reports', '<button class="btn" data-act="repCSV">Export CSV</button><button class="btn btn-p" data-act="repPrint">🖨 Print / PDF</button>')}<div class="filters">${sel('rtype', RT, rf.type)}<label class="mut">From <input type="date" data-in="rfrom" value="${rf.from}"></label><label class="mut">To <input type="date" data-in="rto" value="${rf.to}"></label><button class="btn" data-act="repToday">Today</button><button class="btn" data-act="repMonth">This month</button></div><div id="list"></div>`); drawRep(); };
+const repTable = (limit = REPORT_PRINT_LIMIT) => {
+  const r = currentReportData(), rows = r.rows.slice(0, limit), more = r.rows.length > rows.length ? `<p class="mut">Showing the first ${rows.length.toLocaleString()} of ${r.rows.length.toLocaleString()} rows. Export CSV for the complete report.</p>` : '';
+  return { r, html: (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + more + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) };
+};
+function drawRep() {
+  const r = currentReportData(), summary = r.summary || null, pages = Math.max(1, Math.ceil(r.rows.length / REPORT_PAGE_SIZE));
+  rf.page = Math.min(Math.max(0, Number(rf.page) || 0), pages - 1);
+  const start = rf.page * REPORT_PAGE_SIZE, visibleRows = r.rows.slice(start, start + REPORT_PAGE_SIZE);
+  const pager = r.rows.length > REPORT_PAGE_SIZE ? `<div class="filters" aria-label="Report pages"><span class="mut">Rows ${start + 1}–${Math.min(start + REPORT_PAGE_SIZE, r.rows.length)} of ${r.rows.length}</span><span class="sp"></span><button class="btn btn-s" data-act="repPage" data-id="-1" ${rf.page === 0 ? 'disabled' : ''}>Previous</button><span class="mut">Page ${rf.page + 1} of ${pages}</span><button class="btn btn-s" data-act="repPage" data-id="1" ${rf.page >= pages - 1 ? 'disabled' : ''}>Next</button></div>` : '';
+  const lossRows = summary?.lossSales.slice(0, 100) || [], lossMore = summary?.lossSales.length > lossRows.length ? `<p class="mut sm">Showing 100 of ${summary.lossSales.length} loss-making invoices. Use the Sales list report for more.</p>` : '';
+  $('#list').innerHTML = (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + pager + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), visibleRows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) + pager + (summary?.lossSales.length ? `<h3>Loss-making transactions</h3>${lossMore}${tbl(['Invoice', 'Date', 'Products', '>Cost loss after discounts', ''], lossRows.map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}` : '');
+}
+I.rtype = v => { rf.type = v; rf.page = 0; drawRep(); }; I.rfrom = v => { rf.from = v; rf.page = 0; drawRep(); }; I.rto = v => { rf.to = v; rf.page = 0; drawRep(); };
+A.repPage = direction => { rf.page = Math.max(0, (Number(rf.page) || 0) + Number(direction)); drawRep(); };
+A.repToday = () => { rf.from = rf.to = ymd(); rf.page = 0; P.reports(); }; A.repMonth = () => { rf.from = monthStart(); rf.to = ymd(); rf.page = 0; P.reports(); };
+A.repCSV = (id, el) => downloadCSV(`report_${rf.type}_${rf.from}_${rf.to}.csv`, () => { const r = currentReportData(); return csvRows(r.cols.map(c => c.h), r.rows); }, el);
+A.repPrint = async (id, el) => {
+  if (el?.disabled) return;
+  const label = el?.textContent || '';
+  if (el) { el.disabled = true; el.textContent = 'Preparing report…'; }
+  try {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const report = repTable();
+    if (el) el.textContent = 'Opening print dialog…';
+    await printHTML(`<h2>${esc(S().business)} – ${RT.find(x => x[0] === rf.type)[1]}</h2><p>${rf.from} to ${rf.to}</p>${report.html}`, 'table{width:100%;border-collapse:collapse;font-size:12px}td,th{border-bottom:1px solid #ccc;padding:4px;text-align:left}.r{text-align:right}th.r{text-align:right}', 'Report');
+  } catch (error) { toast('Report print failed: ' + (error?.message || error), 'err'); }
+  finally { if (el?.isConnected) { el.disabled = false; el.textContent = label; } }
+};
 
 /* ================= INVENTORY COST HEALTH / VERIFIED CORRECTIONS ================= */
 let costHealthFilter = 'all', costHealthSearch = '', costReviewPending = null;
@@ -483,7 +512,7 @@ I.attendanceField = (value, el) => {
 A.attendanceDate = () => P.attendance();
 I.attendanceMonth = (value) => { if (!/^\d{4}-\d{2}$/.test(value)) return; const date = $('#attendanceDate'); if (date) date.value = `${value}-01`; P.attendance(); };
 A.attendanceToday = () => { if ($('#attendanceDate')) $('#attendanceDate').value = ymd(); P.attendance(); };
-A.attendanceCSV = () => { if (!attendanceManager()) return toast('Only owners and managers can export attendance', 'err'); const month = $('#attendanceMonth')?.value || ($('#attendanceDate')?.value || ymd()).slice(0,7); const rows = db.attendance.filter(a => String(a.day || '').slice(0,7) === month).map(a => { const u = db.users.find(x => x.id === a.userId); return [u?.name || 'Deleted user', u?.role || '', a.day, a.status || '', a.checkIn || '', a.checkOut || '', attendanceHours(a) || 0, attendanceLate(a) ? 'yes' : 'no', a.note || '']; }); download(`attendance_${month}.csv`, toCSV([['Staff member','Role','Date','Status','Check in','Check out','Hours','Late','Notes'], ...rows])); };
+A.attendanceCSV = (id, el) => { if (!attendanceManager()) return toast('Only owners and managers can export attendance', 'err'); const month = $('#attendanceMonth')?.value || ($('#attendanceDate')?.value || ymd()).slice(0,7); return downloadCSV(`attendance_${month}.csv`, () => csvRows(['Staff member','Role','Date','Status','Check in','Check out','Hours','Late','Notes'], db.attendance, a => { const u = db.users.find(x => x.id === a.userId); return [u?.name || 'Deleted user', u?.role || '', a.day, a.status || '', a.checkIn || '', a.checkOut || '', attendanceHours(a) || 0, attendanceLate(a) ? 'yes' : 'no', a.note || '']; }, a => String(a.day || '').slice(0,7) === month), el); };
 A.attendanceSelf = () => {
   if (!me?.id) return;
   const day = ymd(), existing = db.attendance.find(x => x.userId === me.id && x.day === day);
@@ -556,7 +585,7 @@ A.payrollApprove = async () => { const month=$('#payrollMonth')?.value||payrollM
 A.payrollFinalize = async () => { if(me?.role!=='owner')return toast('Only the owner can finalize payroll','err');const month=$('#payrollMonth')?.value||payrollMonth,run=db.payroll.find(x=>x.month===month);if(!run||run.status!=='pending-approval')return toast('Submit payroll for approval first','err');if(!(await confirmDlg(`Finalize payroll for ${month}? The calculation snapshot will be locked.`)))return;run.status='finalized';run.finalizedAt=nowISO();run.finalizedBy=me.name;run.approvedAt=run.finalizedAt;run.approvedBy=me.name;(db.payrollAdvances||[]).filter(a=>a.month===month&&a.status!=='void').forEach(a=>a.deductedRunId=run.id);log('payroll finalized',month);save();P.payroll(); };
 A.payrollUnlock = async () => { const month=$('#payrollMonth')?.value||payrollMonth,run=db.payroll.filter(x=>x.month===month).sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''))[0];if(!run||run.finalizedAt)return toast('Finalized payroll is locked; use authorized reversal','err');if(me?.role!=='owner')return toast('Only the owner can withdraw a submission','err');if(!(await confirmDlg(`Withdraw submitted payroll ${month}? This keeps the audit record and unlocks a new draft.`)))return;run.status='withdrawn';run.withdrawnAt=nowISO();run.withdrawnBy=me.name;run.createdAt=nowISO();log('payroll submission withdrawn',month);save();P.payroll(); };
 function payrollRows(month) { const frozen=db.payroll.filter(x=>x.month===month&&(x.finalizedAt||x.approvedAt)).sort((a,b)=>(b.finalizedAt||b.approvedAt||'').localeCompare(a.finalizedAt||a.approvedAt||''))[0]; const pending=db.payroll.filter(x=>x.month===month&&x.status==='pending-approval').sort((a,b)=>(b.submittedAt||'').localeCompare(a.submittedAt||''))[0]; return frozen?.rows || pending?.rows || payrollStaff().map(u=>payrollCalc(u,month)); }
-A.payrollCSV = () => { const month=$('#payrollMonth')?.value||payrollMonth, rows=payrollRows(month); download(`payroll_${month}.csv`,toCSV([['Employee','Role','Pay basis','Present days','Leave','Absent','Hours','Overtime hours','Base pay','Overtime pay','Allowance','Deductions','Net pay'],...rows.map(r=>[r.name,r.role,r.basis,r.daysPresent,r.leave,r.absent,r.hours,r.otHours,r.base,r.overtime,r.allowance,r.deductions,r.net])])); };
+A.payrollCSV = (id, el) => { const month=$('#payrollMonth')?.value||payrollMonth; return downloadCSV(`payroll_${month}.csv`, () => csvRows(['Employee','Role','Pay basis','Present days','Leave','Absent','Hours','Overtime hours','Base pay','Overtime pay','Allowance','Deductions','Net pay'], payrollRows(month), r => [r.name,r.role,r.basis,r.daysPresent,r.leave,r.absent,r.hours,r.otHours,r.base,r.overtime,r.allowance,r.deductions,r.net]), el); };
 function payslipMarkup(r,month){const run=db.payroll.filter(x=>x.month===month&&(x.finalizedAt||x.approvedAt)).sort((a,b)=>(b.finalizedAt||b.approvedAt||'').localeCompare(a.finalizedAt||a.approvedAt||''))[0],payment=(db.payrollPayments||[]).filter(x=>x.month===month&&x.userId===r.userId&&(!run||x.runId===run.id)),paid=r2(payment.reduce((n,x)=>n+num(x.amount),0)),earning=[['Basic salary / wages',money(r.base)],['Standard overtime',money(r.generalOtPay)],['Weekend overtime',money(r.weekendOtPay)],['Special day / holiday overtime',money(r.holidayOtPay)],['Allowances',money(r.allowance)],['Gross earnings',money(r.gross)]],deduction=[['Tax profile withholding',money(r.tax)],['APIT withholding',money(r.apit)],['Employee EPF',money(r.epfEmployee)],['Other deductions',money(Math.max(0,r.deductions-r.apit-r.epfEmployee-r.tax-r.advance))],['Advance / loan recovery',money(r.advance)],['Total deductions',money(r.deductions)],['NET PAY',money(r.net)]];return `<article class="payslip"><header><div><h1>${esc(S().business)}</h1><div>${esc(S().address||'')}${S().phone?' · '+esc(S().phone):''}</div><div>${esc(S().email||'')}</div></div>${S().logoData?`<img src="${esc(S().logoData)}" alt="Business logo" style="max-width:100px;max-height:70px">`:''}</header><h2>EMPLOYEE PAYSLIP</h2><div class="pay-grid">${[['Pay period',month],['Employee',r.name],['Employee ID',r.employeeNo||'—'],['Job title',r.jobTitle||r.role||'—'],['Pay basis',r.basis],['Payment status',paid>=r.net?'PAID':paid>0?'PARTIALLY PAID':'UNPAID'],['Paid',money(paid)],['Outstanding',money(Math.max(0,r.net-paid))],['Payment date',payment.at(-1)?.date||'—'],['Payment method',payment.at(-1)?.method||'—'],['Payment reference',payment.at(-1)?.reference||'—'],['Approved by',run?.approvedBy||'Draft']].map(([k,v])=>`<div><small>${k}</small><b>${esc(v)}</b></div>`).join('')}</div><h3>Earnings</h3>${tbl(['Description','Amount'],earning.map(([k,v])=>`<tr><td>${k}</td><td class="r">${v}</td></tr>`))}<p class="mut">Attendance: ${r.daysPresent} present days · ${r.leave} leave days · ${r.absent} absent days · ${r.hours.toFixed(2)} hours · ${r.otHours.toFixed(2)} overtime hours (weekend ${r.weekendOT.toFixed(2)}, special day ${r.holidayOT.toFixed(2)})</p><h3>Deductions & net pay</h3>${tbl(['Description','Amount'],deduction.map(([k,v])=>`<tr><td>${k}</td><td class="r">${v}</td></tr>`))}<p class="mut">Employer contributions (informational): EPF ${money(r.epfEmployer)} · ETF ${money(r.etfEmployer)}</p><footer>Generated ${esc(ymd())} · This payslip is a payroll record. Verify statutory treatment and rates with your payroll adviser.</footer></article>`;}
 A.payslip = id => { const month=$('#payrollMonth')?.value||payrollMonth,r=payrollRows(month).find(x=>x.userId===id);if(!r)return;modal(`Payslip · ${r.name}`,payslipMarkup(r,month),`<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="printPayslip" data-id="${id}">Print / save PDF</button>`,true); };
 A.printPayslip = id => { const month=$('#payrollMonth')?.value||payrollMonth,r=payrollRows(month).find(x=>x.userId===id);if(!r)return;printHTML(payslipMarkup(r,month),'.payslip{font:14px Arial;color:#111;max-width:900px;margin:auto}.payslip header{display:flex;justify-content:space-between;border-bottom:2px solid #222;padding-bottom:14px}.payslip h2{text-align:center;letter-spacing:2px}.pay-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:12px 0}.pay-grid div{border:1px solid #ccc;padding:8px}.pay-grid small,.pay-grid b{display:block}.pay-grid small{color:#555;margin-bottom:4px}.payslip table{width:100%;border-collapse:collapse;margin:10px 0}.payslip td,.payslip th{border:1px solid #ccc;padding:8px;text-align:left}.payslip .r{text-align:right}.payslip footer{margin-top:30px;border-top:1px solid #ccc;padding-top:10px;font-size:11px}','Employee Payslip'); };
@@ -657,7 +686,8 @@ A.rmDemo = async () => { if (!(await confirmDlg('Remove demo products, suppliers
 /* ================= QUOTATIONS & INVOICE DOCUMENTS ================= */
 /* Editor (left) + live A4 preview (right), Print and Download PDF.
    Records stay in db.quotations. The record shape is additive, so older quotations and invoice documents open unchanged. */
-let qf = { q: '' };
+let qf = { q: '', page: 0 };
+const QUOTE_PAGE_SIZE = 150;
 let qe = null;                         // open editor: { d: working copy, rec: saved record or null, isNew, drafts, dirty, busy }
 const quoteTotal = q => r2((q.items || []).reduce((sum, i) => sum + num(i.qty) * num(i.price), 0));
 const quoteOriginalTotal = q => r2((q.items || []).reduce((sum, i) => sum + num(i.qty) * num(i.regularPrice ?? i.price), 0));
@@ -1137,41 +1167,13 @@ function invoiceFromDocumentTemplate(sale, template) {
 }
 
 /* ---- print and PDF ---- */
-function qdPrint(d) { printBizDoc(qdHTML(d), qdFileName(d)); }
-let qdPdfLib = null;
-function qdLoadPdfLib() {                      // loaded only when first needed, so the app starts as fast as before
-  if (window.html2pdf) return Promise.resolve();
-  if (qdPdfLib) return qdPdfLib;
-  qdPdfLib = new Promise((resolve, reject) => {
-    const s = document.createElement('script'); s.src = 'lib/html2pdf.bundle.min.js';
-    s.onload = () => resolve(); s.onerror = () => { qdPdfLib = null; reject(new Error('PDF library is missing (lib/html2pdf.bundle.min.js)')); };
-    document.head.appendChild(s);
-  });
-  return qdPdfLib;
-}
-async function qdPdf(d) {
-  try { await qdLoadPdfLib(); }
-  catch (e) { toast(e.message + '. Opening the print dialog: choose "Save as PDF".', 'err'); return qdPrint(d); }
-  qdEnsureStyle();
-  const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px';
-  host.innerHTML = qdHTML(d); document.body.appendChild(host);
-  try {
-    await Promise.all(['400 14px QDRoboto', '500 14px QDRoboto', '700 14px QDRoboto', '400 14px QDScript'].map(f => document.fonts.load(f).catch(() => {})));
-    await document.fonts.ready;
-    await html2pdf().set({
-      margin: 0, filename: qdFileName(d) + '.pdf', image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 3, useCORS: true, backgroundColor: '#ffffff', width: 794, height: 1122, windowWidth: 794 },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-    }).from(host.firstElementChild).save();
-    toast('PDF created');
-  } catch (err) { toast('PDF export failed: ' + (err?.message || err), 'err'); }
-  host.remove();
-}
-async function qdPdfBtn(el, d) {               // shows progress on the clicked button
+function qdPrint(d) { return printBizDoc(qdHTML(d), qdFileName(d)); }
+async function qdPdfBtn(el, d) {               // PDF creation runs through the OS/browser print service
   if (el.disabled) return;
-  const t = el.textContent; el.disabled = true; el.textContent = 'Creating PDF…';
-  try { await qdPdf(d); } finally { el.disabled = false; el.textContent = t; }
+  const t = el.textContent; el.disabled = true; el.textContent = 'Opening print dialog…';
+  try { await new Promise(resolve => setTimeout(resolve, 20)); await qdPrint(d); }
+  catch (err) { toast('Could not open the print dialog: ' + (err?.message || err), 'err'); }
+  finally { if (el.isConnected) { el.disabled = false; el.textContent = t; } }
 }
 
 /* ---- preview scaling (the A4 page is scaled down to the width available) ---- */
@@ -1198,9 +1200,13 @@ function qeListBody() {
   const q = qf.q.toLowerCase();
   const rows = (db.quotations || []).filter(x => !q || (x.no + (x.billName || '') + (cust(x.customerId)?.name || x.customerName || '')).toLowerCase().includes(q)).slice().reverse();
   const el = $('#quoteList'); if (!el) return;
-  el.innerHTML = `<p class="mut">${rows.length} document${rows.length === 1 ? '' : 's'}</p>` + tbl(['Type / Number', 'Date', 'Valid until / PO', 'Customer', '>Total', 'Status', ''], rows.map(x => `<tr><td><b>${x.type === 'invoice' ? 'INVOICE' : 'QUOTE'} · ${esc(x.no)}</b></td><td>${esc(qdDate(x.date))}</td><td>${esc(x.type === 'invoice' ? (x.poNumber || '—') : (qdDate(x.validUntil) || '—'))}</td><td>${esc(x.billName || cust(x.customerId)?.name || x.customerName || 'Walk-in')}</td><td class="r">${money(quoteTotal(x))}</td><td><span class="badge ${x.status === 'converted' ? 'b-ok' : x.status === 'accepted' ? 'b-warn' : ''}">${esc(x.status || 'draft')}</span></td><td class="r" style="white-space:nowrap"><button class="btn btn-s" data-act="printQuote" data-id="${x.id}">Preview</button> <button class="btn btn-s" data-act="editQuote" data-id="${x.id}">Edit</button> ${x.type !== 'invoice' && x.status !== 'converted' ? `<button class="btn btn-s btn-p" data-act="convertQuote" data-id="${x.id}">Convert to sale</button>` : ''} <button class="btn btn-s btn-d" data-act="delQuote" data-id="${x.id}">Delete</button></td></tr>`), 'No quotations or invoice documents yet');
+  const pages = Math.max(1, Math.ceil(rows.length / QUOTE_PAGE_SIZE)); qf.page = Math.min(Math.max(0, Number(qf.page) || 0), pages - 1);
+  const start = qf.page * QUOTE_PAGE_SIZE, visible = rows.slice(start, start + QUOTE_PAGE_SIZE);
+  const pager = rows.length > QUOTE_PAGE_SIZE ? `<div class="filters" aria-label="Quotation pages"><span class="mut">Rows ${start + 1}–${Math.min(start + QUOTE_PAGE_SIZE, rows.length)} of ${rows.length}</span><span class="sp"></span><button class="btn btn-s" data-act="quotePage" data-id="-1" ${qf.page === 0 ? 'disabled' : ''}>Previous</button><span class="mut">Page ${qf.page + 1} of ${pages}</span><button class="btn btn-s" data-act="quotePage" data-id="1" ${qf.page >= pages - 1 ? 'disabled' : ''}>Next</button></div>` : '';
+  el.innerHTML = `<p class="mut">${rows.length} document${rows.length === 1 ? '' : 's'}</p>${pager}` + tbl(['Type / Number', 'Date', 'Valid until / PO', 'Customer', '>Total', 'Status', ''], visible.map(x => `<tr><td><b>${x.type === 'invoice' ? 'INVOICE' : 'QUOTE'} · ${esc(x.no)}</b></td><td>${esc(qdDate(x.date))}</td><td>${esc(x.type === 'invoice' ? (x.poNumber || '—') : (qdDate(x.validUntil) || '—'))}</td><td>${esc(x.billName || cust(x.customerId)?.name || x.customerName || 'Walk-in')}</td><td class="r">${money(quoteTotal(x))}</td><td><span class="badge ${x.status === 'converted' ? 'b-ok' : x.status === 'accepted' ? 'b-warn' : ''}">${esc(x.status || 'draft')}</span></td><td class="r" style="white-space:nowrap"><button class="btn btn-s" data-act="printQuote" data-id="${x.id}">Preview</button> <button class="btn btn-s" data-act="editQuote" data-id="${x.id}">Edit</button> ${x.type !== 'invoice' && x.status !== 'converted' ? `<button class="btn btn-s btn-p" data-act="convertQuote" data-id="${x.id}">Convert to sale</button>` : ''} <button class="btn btn-s btn-d" data-act="delQuote" data-id="${x.id}">Delete</button></td></tr>`), 'No quotations or invoice documents yet') + pager;
 }
-I.quoteSearch = v => { qf.q = v; qeListBody(); };
+I.quoteSearch = v => { qf.q = v; qf.page = 0; qeListBody(); };
+A.quotePage = direction => { qf.page = Math.max(0, (Number(qf.page) || 0) + Number(direction)); qeListBody(); };
 
 A.newQuote = () => { qe = { d: qdBlank('quotation'), rec: null, isNew: true, drafts: {}, dirty: false }; qeMount(); };
 A.newQuoteTemplate = () => {
@@ -1242,7 +1248,7 @@ A.printQuote = id => {
   qdEnsureStyle();
   const d = qdFromRecord(rec), sid = esc(id);
   const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdHTML(d)}</div></div>`,
-    `<button class="btn" data-act="closeModal">Close</button><button class="btn" data-act="editQuote" data-id="${sid}">Edit</button><button class="btn" data-act="qePvPrint" data-id="${sid}">Print</button><button class="btn btn-p" data-act="qePvPdf" data-id="${sid}">Download PDF</button>`, true);
+    `<button class="btn" data-act="closeModal">Close</button><button class="btn" data-act="editQuote" data-id="${sid}">Edit</button><button class="btn" data-act="qePvPrint" data-id="${sid}">Print</button><button class="btn btn-p" data-act="qePvPdf" data-id="${sid}">Print / save PDF</button>`, true);
   qeFit();
   ov.querySelector('.qe-pv')?.scrollTo(0, 0);
 };
@@ -1290,7 +1296,7 @@ function qeForm() {
   <div class="qe-addprod"><select id="qeProd"><option value="">Add from products…</option>${prodOpts}</select><button type="button" class="btn" data-act="qeAddProduct">Add product</button></div></fieldset>
 <fieldset class="qe-fs"><legend>Terms &amp; conditions (one per line)</legend>${qeF('', 'terms', { area: 1, rows: 5 })}</fieldset>
 <fieldset class="qe-fs"><legend>Bank details</legend><label class="qe-l qe-ck"><input type="checkbox" data-in="qe" data-k="bankOn" ${d.bankOn ? 'checked' : ''}> Show bank details</label>${qeF('Account number', 'accNo')}${qeF('Account name', 'accName')}<div class="qe-row2">${qeF('Bank', 'bank')}${qeF('Branch', 'branch')}</div></fieldset>
-<div class="qe-actions"><button type="button" class="btn btn-p" data-act="qePdf">Download PDF</button><button type="button" class="btn" data-act="qePrint">Print</button><button type="button" class="btn" data-act="qeReset">Reset</button></div>`;
+<div class="qe-actions"><button type="button" class="btn btn-p" data-act="qePdf">Print / save PDF</button><button type="button" class="btn" data-act="qePrint">Print</button><button type="button" class="btn" data-act="qeReset">Reset</button></div>`;
   panel.scrollTop = st;
 }
 function qeRender() {
@@ -1417,7 +1423,7 @@ function bizSheetHTML(inner, preview) {      // the A4 design placed on the chos
 }
 function printBizDoc(inner, title) {
   const c = bizPrintCfg();
-  printHTML(bizSheetHTML(inner, false), qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_SHEET_CSS + `@page{size:${c.W}mm ${c.H}mm;margin:0}html,body{margin:0;padding:0;background:#fff;overflow:hidden}`, title || 'Invoice',
+  return printHTML(bizSheetHTML(inner, false), qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_SHEET_CSS + `@page{size:${c.W}mm ${c.H}mm;margin:0}html,body{margin:0;padding:0;background:#fff;overflow:hidden}`, title || 'Invoice',
     c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } });
 }
 /* Sale invoice / receipt print. Used by Sales & Returns and the sale-complete window. */
