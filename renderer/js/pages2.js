@@ -43,21 +43,31 @@ I.psup = v => pnew.supplier = v; I.pinv = v => pnew.invoice = v; I.pfr = v => { 
 A.cancelPur = () => { pnew = null; P.purchases(); };
 A.rmPurLine = n => { pnew.lines.splice(+n, 1); drawPurLines(); };
 A.addPurLine = () => {
-  const p = prod($('#np').value); if (!p) return toast('Select a product', 'err'); const cost = num($('#nc').value);
+  const p = prod($('#np').value); if (!p) return toast('Select a product', 'err'); const rawCost = $('#nc').value, cost = Number(rawCost);
+  if (rawCost === '' || !Number.isFinite(cost) || cost < 0) return toast('Enter a valid non-negative acquisition cost. Use zero only when it is intentional.', 'err');
   if (p.tracked) { const used = pnew.lines.flatMap(l => (l.devs || []).flatMap(d => [d.imei, d.imei2].filter(Boolean))); const r = parseDevices($('#nd').value, used); if (r.errors.length) return toast(r.errors.join('; '), 'err'); if (!r.items.length) return toast('Enter IMEI numbers', 'err'); pnew.lines.push({ pid: p.id, qty: r.items.length, cost, devs: r.items }); $('#nd').value = ''; }
-  else { const q = num($('#nq').value); if (q <= 0) return toast('Enter quantity', 'err'); pnew.lines.push({ pid: p.id, qty: q, cost }); }
+  else { const rawQty = $('#nq').value, q = Number(rawQty); if (rawQty === '' || !Number.isFinite(q) || q <= 0 || (measureUnit(p) === 'each' && !Number.isInteger(q))) return toast(`Enter a valid quantity in ${measureUnit(p)}`, 'err'); pnew.lines.push({ pid: p.id, qty: q, cost }); }
   $('#nq').value = ''; $('#nc').value = ''; drawPurLines();
 };
 A.savePur = () => {
   if (!pnew.supplier) return toast('Select a supplier', 'err'); if (!pnew.lines.length) return toast('Add items', 'err');
-  const total = purTotal(), paid = pnew.paid === '' ? 0 : num(pnew.paid); if (paid > total) return toast('Paid exceeds total', 'err');
-  const extra = r2(num(pnew.freight) - num(pnew.discount)), base = pnew.lines.reduce((a, l) => a + l.qty * l.cost, 0), no = nextNo('pur', S().purPrefix);
-  pnew.lines.forEach(l => { const p = prod(l.pid), landed = base ? r2(l.cost + extra * (l.cost / base)) : l.cost, cur = stockOf(p);   // weighted average cost incl. landed cost
-    p.cost = r2((cur * p.cost + l.qty * landed) / (cur + l.qty)); p.lastCost = landed; p.lastPurchase = nowISO();
+  if (![num(pnew.freight), num(pnew.discount)].every(Number.isFinite) || num(pnew.freight) < 0 || num(pnew.discount) < 0) return toast('Freight and purchase discount must be valid non-negative amounts.', 'err');
+  const total = purTotal(), paid = pnew.paid === '' ? 0 : num(pnew.paid); if (total < 0 || paid < 0 || paid > total) return toast('Purchase total must be non-negative and paid amount cannot exceed it.', 'err');
+  const extra = r2(num(pnew.freight) - num(pnew.discount)), base = pnew.lines.reduce((a, l) => a + l.qty * l.cost, 0), totalQty = pnew.lines.reduce((a, l) => a + l.qty, 0);
+  const landedCost = l => r2(l.cost + (base > 0 ? extra * (l.qty * l.cost / base) / l.qty : extra / totalQty));
+  if (pnew.lines.some(l => !Number.isFinite(l.cost) || l.cost < 0 || !Number.isFinite(l.qty) || l.qty <= 0 || landedCost(l) < -0.005)) return toast('A landed acquisition cost is invalid or negative. Check purchase discount and freight allocation.', 'err');
+  for (const p of new Set(pnew.lines.map(l => prod(l.pid)))) if (stockOf(p) > 0) {
+    if (p.tracked) { const inStock = p.devs.filter(d => d.status === 'in'); if (inStock.some(d => !['valid', 'zero'].includes(costState(d.cost)))) return toast(`${p.name}: verify each in-stock device cost before receiving more stock.`, 'err'); }
+    else if (!['valid', 'zero'].includes(costState(p.cost))) return toast(`${p.name}: verify the current weighted-average cost before receiving more stock.`, 'err');
+  }
+  const no = nextNo('pur', S().purPrefix);
+  pnew.lines.forEach(l => { const p = prod(l.pid), landed = landedCost(l), cur = stockOf(p);   // weighted average cost incl. landed cost
+    const currentUnitCost = cur ? (p.tracked ? p.devs.filter(d => d.status === 'in').reduce((sum, d) => sum + Number(d.cost), 0) / cur : Number(p.cost)) : 0;
+    p.cost = r2((cur * currentUnitCost + l.qty * landed) / (cur + l.qty)); p.lastCost = landed; p.lastPurchase = nowISO();
     if (l.devs) { l.devs.forEach(d => p.devs.push({ id: uid(), imei: d.imei, imei2: d.imei2, status: 'in', cost: landed, at: nowISO(), purchase: no })); recount(p); } else p.stock += l.qty;
     move(p, l.qty, 'purchase', no); });
   const s = sup(pnew.supplier); s.balance = r2((s.balance || 0) + total - paid);
-  db.purchases.push({ id: uid(), no, at: nowISO(), day: ymd(), supplier: pnew.supplier, invoice: pnew.invoice, freight: num(pnew.freight), discount: num(pnew.discount), total, paid, method: pnew.method, user: me.name, lines: pnew.lines.map(l => ({ pid: l.pid, name: prod(l.pid).name, unit: measureUnit(prod(l.pid)), qty: l.qty, cost: l.cost, imeis: (l.devs || []).map(d => d.imei) })) });
+  db.purchases.push({ id: uid(), no, at: nowISO(), day: ymd(), supplier: pnew.supplier, invoice: pnew.invoice, freight: num(pnew.freight), discount: num(pnew.discount), total, paid, method: pnew.method, user: me.name, lines: pnew.lines.map(l => ({ pid: l.pid, name: prod(l.pid).name, unit: measureUnit(prod(l.pid)), qty: l.qty, cost: l.cost, landedCost: landedCost(l), imeis: (l.devs || []).map(d => d.imei) })) });
   if (paid > 0) db.payments.push({ id: uid(), type: 'supplier', party: pnew.supplier, amount: paid, method: pnew.method, note: no, at: nowISO(), day: ymd(), user: me.name });
   log('purchase', no + ' ' + money(total)); save(); pnew = null; toast('Stock received: ' + no); P.purchases();
 };
@@ -207,7 +217,7 @@ function reportData() {
   const agg = (keyFn) => { const m = {}; sales.forEach(s => s.items.forEach(i => { const k = keyFn(i, s) || '-'; const x = m[k] = m[k] || { q: 0, rev: 0, cost: 0 }; x.q += i.qty; x.rev += i.qty * i.price - i.disc; x.cost += i.qty * i.cost; })); return Object.entries(m).map(([k, x]) => [k, x.q, r2(x.rev), r2(x.cost), r2(x.rev - x.cost)]).sort((a, b) => b[2] - a[2]); };
   const aggCols = n => [{ h: n }, { h: 'Qty' }, { h: 'Revenue', m: M }, { h: 'Cost', m: M }, { h: 'Profit', m: M }];
   switch (t) {
-    case 'pl': { const s = stats(from, to); return { cols: [{ h: 'Item' }, { h: 'Amount', m: M }], rows: [['Gross sales (before discount)', s.gross], ['Less: discounts', -s.disc], ['Less: returns & refunds', -s.returns], ['NET SALES (excl. tax)', s.netSales], ['Cost of goods sold (recorded cost basis)', -s.cogs], ['GROSS PROFIT', s.gp], ['Operating expenses', -s.exp], ['NET OPERATING RESULT', s.net]], note: 'COGS uses the weighted-average cost recorded at the time of each sale; restocked returns reverse their cost. Tax collected is excluded. Gross profit is not net profit.' }; }
+    case 'pl': { const s = stats(from, to); return { cols: [{ h: 'Item' }, { h: 'Amount', m: M }], rows: [['Gross sales (before discount)', s.gross], ['Less: discounts', -s.disc], ['Less: returns & refunds (excluding tax)', -s.returns], ['Net sales tax collected (excluded from profit)', s.tax], ['NET SALES (excl. tax)', s.netSales], ['Cost of goods sold (recorded cost basis)', -s.cogs], ['GROSS PROFIT', s.gp], ['Operating expenses', -s.exp], ['NET OPERATING RESULT', s.net]], note: `COGS uses the cost saved on each completed sale; restocked returns reverse their saved cost. Tax is excluded from profit. ${s.incompleteCosts ? `Profit is incomplete: ${s.incompleteCosts} cost record(s) are missing or invalid. ` : ''}${s.lossSales.length ? `Loss-making invoices: ${s.lossSales.map(x => x.no).join(', ')}.` : ''}` }; }
     case 'sales': return { cols: [{ h: 'Invoice' }, { h: 'Date' }, { h: 'Customer' }, { h: 'Cashier' }, { h: 'Total', m: M }], rows: sales.map(s => [s.no, s.day, cust(s.customerId)?.name || 'Walk-in', s.user, s.total]) };
     case 'daily': { const m = {}; sales.forEach(s => { m[s.day] = m[s.day] || [0, 0]; m[s.day][0]++; m[s.day][1] += s.total; }); return { cols: [{ h: 'Date' }, { h: 'Invoices' }, { h: 'Sales', m: M }], rows: Object.entries(m).sort().map(([d, v]) => [d, v[0], r2(v[1])]) }; }
     case 'products': return { cols: aggCols('Product'), rows: agg(i => i.name) };
@@ -217,9 +227,9 @@ function reportData() {
     case 'customers': { const m = {}; sales.forEach(s => { const k = cust(s.customerId)?.name || 'Walk-in'; m[k] = (m[k] || 0) + s.total; }); return { cols: [{ h: 'Customer' }, { h: 'Sales', m: M }], rows: Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, r2(v)]) }; }
     case 'methods': return { cols: [{ h: 'Method' }, { h: 'Received', m: M }], rows: Object.entries(stats(from, to).meth).map(([k, v]) => [k, r2(v)]) };
     case 'returns': return { cols: [{ h: 'No' }, { h: 'Date' }, { h: 'Invoice' }, { h: 'Reason' }, { h: 'Refund', m: M }], rows: db.returns.filter(r => r.day >= from && r.day <= to).map(r => [r.no, r.day, r.saleNo, r.reason, r.refund]) };
-    case 'stock': return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Cost', m: M }, { h: 'Value', m: M }], rows: db.products.filter(p => p.active !== false).map(p => [p.name, stockOf(p), p.cost, r2(stockOf(p) * p.cost)]) };
+    case 'stock': return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Default cost', m: M }, { h: 'Recorded value', m: M }, { h: 'Incomplete cost records' }], rows: db.products.filter(p => p.active !== false).map(p => { const value = productStockValue(p); return [p.name, stockOf(p), p.cost, value.value, value.incomplete]; }) };
     case 'low': return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Min' }], rows: db.products.filter(p => p.active !== false && stockOf(p) <= (p.min ?? S().lowStock)).map(p => [p.name, stockOf(p), p.min ?? S().lowStock]) };
-    case 'dead': { const cut = ymd(new Date(Date.now() - 60 * 864e5)), sold = new Set(); db.sales.filter(s => s.day >= cut && s.status === 'done').forEach(s => s.items.forEach(i => sold.add(i.pid))); return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Value', m: M }], rows: db.products.filter(p => p.active !== false && stockOf(p) > 0 && !sold.has(p.id)).map(p => [p.name, stockOf(p), r2(stockOf(p) * p.cost)]) }; }
+    case 'dead': { const cut = ymd(new Date(Date.now() - 60 * 864e5)), sold = new Set(); db.sales.filter(s => s.day >= cut && s.status === 'done').forEach(s => s.items.forEach(i => sold.add(i.pid))); return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Recorded value', m: M }, { h: 'Incomplete cost records' }], rows: db.products.filter(p => p.active !== false && stockOf(p) > 0 && !sold.has(p.id)).map(p => { const value = productStockValue(p); return [p.name, stockOf(p), value.value, value.incomplete]; }) }; }
     case 'imei': return { cols: [{ h: 'Product' }, { h: 'IMEI' }, { h: 'IMEI 2' }, { h: 'Status' }, { h: 'Warranty to' }], rows: db.products.flatMap(p => p.devs.map(d => [p.name, d.imei, d.imei2 || '', d.status, d.warrantyEnd || ''])) };
     case 'suppliers': return { cols: [{ h: 'Supplier' }, { h: 'Balance owed', m: M }], rows: db.suppliers.map(s => [s.name, s.balance || 0]) };
     case 'receivables': return { cols: [{ h: 'Customer' }, { h: 'Phone' }, { h: 'Balance', m: M }], rows: db.customers.filter(c => c.balance).map(c => [c.name, c.phone, c.balance]) };
@@ -229,11 +239,157 @@ function reportData() {
 }
 P.reports = () => { view(`${hdr('Reports', '<button class="btn" data-act="repCSV">Export CSV</button><button class="btn btn-p" data-act="repPrint">🖨 Print / PDF</button>')}<div class="filters">${sel('rtype', RT, rf.type)}<label class="mut">From <input type="date" data-in="rfrom" value="${rf.from}"></label><label class="mut">To <input type="date" data-in="rto" value="${rf.to}"></label><button class="btn" data-act="repToday">Today</button><button class="btn" data-act="repMonth">This month</button></div><div id="list"></div>`); drawRep(); };
 const repTable = () => { const r = reportData(); return { r, html: (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), r.rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) }; };
-function drawRep() { $('#list').innerHTML = repTable().html; }
+function drawRep() { const r = reportData(), summary = rf.type === 'pl' ? stats(rf.from, rf.to) : null; $('#list').innerHTML = (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), r.rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) + (summary?.lossSales.length ? `<h3>Loss-making transactions</h3>${tbl(['Invoice', 'Date', 'Products', '>Cost loss after discounts', ''], summary.lossSales.map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}` : ''); }
 I.rtype = v => { rf.type = v; drawRep(); }; I.rfrom = v => { rf.from = v; drawRep(); }; I.rto = v => { rf.to = v; drawRep(); };
 A.repToday = () => { rf.from = rf.to = ymd(); P.reports(); }; A.repMonth = () => { rf.from = monthStart(); rf.to = ymd(); P.reports(); };
 A.repCSV = () => { const r = reportData(); download(`report_${rf.type}_${rf.from}_${rf.to}.csv`, toCSV([r.cols.map(c => c.h), ...r.rows])); };
 A.repPrint = () => printHTML(`<h2>${esc(S().business)} – ${RT.find(x => x[0] === rf.type)[1]}</h2><p>${rf.from} to ${rf.to}</p>` + repTable().html, 'table{width:100%;border-collapse:collapse;font-size:12px}td,th{border-bottom:1px solid #ccc;padding:4px;text-align:left}.r{text-align:right}th.r{text-align:right}', 'Report');
+
+/* ================= INVENTORY COST HEALTH / VERIFIED CORRECTIONS ================= */
+let costHealthFilter = 'all', costHealthSearch = '', costReviewPending = null;
+async function persistVerifiedCostCorrection(beforeSnapshot) {
+  if (window.posApi) { await window.posApi.save(db); return; }
+  if (LIVE_WEB) {
+    const mutationId = uid(); cloudMutationId = mutationId;
+    try {
+      const request = { method: 'PUT', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ data: db, baseRevision: cloudRevision, clientMutationId: mutationId }) };
+      let response, transportError;
+      for (let attempt = 0; attempt < 2; attempt++) { try { response = await fetch('/api/data', request); transportError = null; break; } catch (error) { transportError = error; } }
+      if (!response) throw transportError || new Error('The live shop could not be reached');
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'The live shop rejected the cost correction');
+      cloudRevision = result.revision; cloudBaseData = JSON.parse(JSON.stringify(db));
+      localStorage.setItem(LS_KEY, JSON.stringify(db)); localStorage.removeItem(LS_KEY + ':pending'); cloudMutationId = ''; cloudLastError = '';
+      return;
+    } catch (error) { cloudMutationId = ''; throw error; }
+  }
+  const serialized = JSON.stringify(db), checked = JSON.stringify(JSON.parse(serialized));
+  if (checked !== serialized) throw new Error('Local data could not be verified after correction');
+  localStorage.setItem(LS_KEY, serialized);
+}
+function costHealthRows() {
+  const rows = [];
+  for (const p of db.products) {
+    const master = costState(p.cost), stock = productStockValue(p);
+    if (master !== 'valid' && master !== 'zero') rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Product default (${stockOf(p)} ${measureUnit(p)} on hand)`, cost: p.cost, master: p.cost, status: `Default cost ${master}`, ref: '', action: 'editProd' });
+    if (!p.tracked && (master === 'valid' || master === 'zero') && costState(p.price) === 'valid' && Number(p.price) + 0.005 < Number(p.cost)) rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Current sale price · ${stockOf(p)} ${measureUnit(p)} stock`, cost: p.cost, master: p.cost, status: 'Selling price below acquisition cost · risk', ref: '', action: 'editPrice' });
+    if (p.tracked) for (const d of p.devs || []) {
+      const state = costState(d.cost), mismatch = (state === 'valid' || state === 'zero') && (master === 'valid' || master === 'zero') && Math.abs(Number(d.cost) - Number(p.cost)) > 0.005, priceRisk = d.status === 'in' && (state === 'valid' || state === 'zero') && costState(p.price) === 'valid' && Number(p.price) + 0.005 < Number(d.cost);
+      if (state !== 'valid' && state !== 'zero' || mismatch || priceRisk) rows.push({ kind: 'device', pid: p.id, did: d.id, product: p.name, record: `Serial ${d.imei || d.id} · ${d.status}`, cost: d.cost, master: p.cost, status: [state !== 'valid' && state !== 'zero' ? `Device cost ${state}` : '', mismatch ? 'Differs from master · verify' : '', priceRisk ? 'Current sale price below acquisition cost · risk' : ''].filter(Boolean).join('; '), ref: d.purchase || 'Opening stock', action: state !== 'valid' && state !== 'zero' || mismatch ? 'device' : 'editPrice' });
+    }
+  }
+  for (const s of db.sales.filter(x => x.status === 'done')) for (let n = 0; n < (s.items || []).length; n++) {
+    const i = s.items[n], p = prod(i.pid), state = costState(i.cost), device = i.dev && p?.devs?.find(d => d.id === i.dev), mismatch = device && (costState(device.cost) === 'valid' || costState(device.cost) === 'zero') && Math.abs(Number(i.cost) - Number(device.cost)) > 0.005;
+    const lineNet = Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0), beforeBill = s.items.reduce((sum, x) => sum + Number(x.qty || 0) * Number(x.price || 0) - Number(x.disc || 0), 0), soldNet = lineNet - (beforeBill > 0 ? Number(s.billDisc || 0) * lineNet / beforeBill : 0), itemCost = Number(i.qty || 0) * Number(i.cost || 0), loss = state === 'valid' || state === 'zero' ? soldNet < itemCost - 0.005 : false;
+    if (state !== 'valid' && state !== 'zero' || mismatch || loss) rows.push({ kind: 'sale', sid: s.id, itemIndex: n, pid: i.pid, did: i.dev, product: i.name || p?.name || 'Missing product', record: `Invoice ${s.no} · ${s.day}${i.imei ? ` · ${i.imei}` : ''}`, cost: i.cost, master: p?.cost, status: mismatch ? 'Sale snapshot differs from device cost' : loss ? `Below cost · loss ${money(itemCost - soldNet)}` : `Sale cost ${state}`, ref: s.no, action: i.dev ? 'device' : 'sale' });
+  }
+  for (const pur of db.purchases || []) for (const line of pur.lines || []) {
+    const state = costState(line.cost);
+    if (state !== 'valid' && state !== 'zero') rows.push({ kind: 'purchase', product: line.name || prod(line.pid)?.name || 'Product', record: `Purchase ${pur.no} · ${pur.day}`, cost: line.cost, master: prod(line.pid)?.cost, status: `Purchase cost ${state}`, ref: pur.no, action: '' });
+  }
+  for (const ret of db.returns || []) for (let n = 0; n < (ret.items || []).length; n++) {
+    const item = ret.items[n], state = costState(item.cost), sale = db.sales.find(x => x.id === ret.saleId || (!ret.saleId && x.no === ret.saleNo));
+    const returnIndex = item.n === undefined || item.n === null || item.n === '' ? NaN : Number(item.n);
+    if (state !== 'valid' && state !== 'zero') rows.push({ kind: 'return', sid: sale?.id, itemIndex: item.n, pid: item.pid, did: item.dev, product: item.name, record: `Return ${ret.no} · ${ret.day}`, cost: item.cost, master: prod(item.pid)?.cost, status: `Return cost ${state}`, ref: ret.saleNo || ret.no, action: item.dev ? 'device' : sale && Number.isInteger(returnIndex) ? 'sale' : '' });
+  }
+  return rows;
+}
+const costTargetKey = target => encodeURIComponent(JSON.stringify(target));
+function drawCostHealth() {
+  const all = costHealthRows(), q = costHealthSearch.toLowerCase();
+  const rows = all.filter(x => (costHealthFilter === 'all' || (costHealthFilter === 'errors' ? !x.status.includes('Differs from master · verify') : x.status.includes('Differs from master · verify'))) && (!q || `${x.product} ${x.record} ${x.ref} ${x.status}`.toLowerCase().includes(q)));
+  const canCorrect = ['owner', 'manager'].includes(me?.role);
+  $('#costHealthSummary').innerHTML = `<b>${all.length}</b> record(s) need attention · <b>${all.filter(x => !x.status.includes('Differs from master · verify')).length}</b> invalid, missing, below-cost or inconsistent · <b>${all.filter(x => x.status.includes('Differs from master · verify')).length}</b> legitimate-cost difference(s) to review.`;
+  $('#costHealthList').innerHTML = tbl(['Type', 'Product / record', 'Recorded cost', 'Current master cost', 'Finding', 'Reference', ''], rows.slice(0, 1000).map(x => {
+    const correction = canCorrect && x.action === 'device' ? `<button class="btn btn-s btn-p" data-act="costReview" data-id="${costTargetKey({ kind: 'device', pid: x.pid, did: x.did })}">Review / correct</button>`
+      : canCorrect && x.action === 'sale' ? `<button class="btn btn-s btn-p" data-act="costReview" data-id="${costTargetKey({ kind: 'sale', sid: x.sid, itemIndex: x.itemIndex })}">Correct verified cost</button>`
+      : canCorrect && ['editProd', 'editPrice'].includes(x.action) ? `<button class="btn btn-s" data-act="editProd" data-id="${x.pid}">Review product price / cost</button>` : '';
+    return `<tr><td>${esc(x.kind)}</td><td>${esc(x.product)}<br><small class="mut">${esc(x.record)}</small></td><td class="r">${costState(x.cost) === 'missing' ? 'Missing' : esc(String(x.cost))}</td><td class="r">${x.master === undefined ? '—' : money(x.master)}</td><td>${esc(x.status)}</td><td>${esc(x.ref || '')}</td><td>${correction}</td></tr>`;
+  }), 'No missing, invalid, below-cost or mismatched cost records found.');
+}
+P.costHealth = () => {
+  if (!['owner', 'manager'].includes(me?.role)) return toast('Only managers and owners can view cost details.', 'err');
+  view(`${hdr('Inventory Cost Health', '<button class="btn" data-act="nav" data-id="reports">Financial reports</button>')}<p class="mut">Differences from the current product cost are review items, not assumed errors. Purchase records and completed-sale snapshots are preserved until an authorized, reasoned correction is applied. Zero is a valid cost; missing, invalid and negative values are reported separately.</p><div class="card" id="costHealthSummary"></div><div class="filters"><input data-in="costHealthSearch" placeholder="Search products, IMEI, invoice or reference…" style="flex:1"><select data-in="costHealthFilter"><option value="all">All findings</option><option value="errors">Errors and risks</option><option value="review">Cost differences to review</option></select></div><div id="costHealthList"></div><h3>Correction history</h3>${tbl(['Time', 'Kind', 'Target', 'Recorded cost', 'Corrected cost', 'Reason', 'Administrator'], (db.costCorrections || []).slice().reverse().map(c => `<tr><td>${dt(c.at)}</td><td>${esc(c.kind)}</td><td>${esc(c.targetLabel || '')}</td><td class="r">${money(c.previousCost)}</td><td class="r">${money(c.correctedCost)}</td><td>${esc(c.reason)}</td><td>${esc(c.user)}</td></tr>`), 'No cost corrections have been recorded.')}`);
+  drawCostHealth();
+};
+I.costHealthSearch = v => { costHealthSearch = v; drawCostHealth(); };
+I.costHealthFilter = v => { costHealthFilter = v; drawCostHealth(); };
+function correctionTargets(target) {
+  const sales = [], returns = [], devices = []; let ambiguous = false;
+  if (target.kind === 'device') {
+    const p = prod(target.pid), d = p?.devs?.find(x => x.id === target.did); if (!p || !d) return null;
+    devices.push({ product: p, device: d, before: d.cost });
+    for (const s of db.sales || []) for (let n = 0; n < (s.items || []).length; n++) if (s.items[n].dev === d.id) sales.push({ sale: s, item: s.items[n], index: n, before: s.items[n].cost });
+    for (const r of db.returns || []) for (let n = 0; n < (r.items || []).length; n++) if (r.items[n].dev === d.id) returns.push({ ret: r, item: r.items[n], index: n, before: r.items[n].cost });
+  } else if (target.kind === 'sale') {
+    const s = db.sales.find(x => x.id === target.sid), item = s?.items?.[target.itemIndex]; if (!s || !item) return null;
+    sales.push({ sale: s, item, index: target.itemIndex, before: item.cost });
+    const lineMatches = s.items.map((x, n) => x.pid === item.pid && (x.dev || '') === (item.dev || '') ? n : -1).filter(n => n >= 0);
+    for (const r of db.returns || []) for (let n = 0; n < (r.items || []).length; n++) {
+      const returned = r.items[n], linked = r.saleId === s.id || (!r.saleId && r.saleNo === s.no); if (!linked) continue;
+      if (item.dev && returned.dev === item.dev) returns.push({ ret: r, item: returned, index: n, before: returned.cost });
+      else if (!item.dev && returned.pid === item.pid) {
+        const returnIndex = returned.n === undefined || returned.n === null || returned.n === '' ? NaN : Number(returned.n);
+        if (Number.isInteger(returnIndex) && returnIndex === target.itemIndex || !Number.isInteger(returnIndex) && lineMatches.length === 1) returns.push({ ret: r, item: returned, index: n, before: returned.cost });
+        else if (!Number.isInteger(returnIndex) && lineMatches.length > 1) ambiguous = true;
+      }
+    }
+  }
+  return { target, devices, sales, returns, ambiguous };
+}
+function correctionPreview(targets, corrected) {
+  let profitDelta = 0, inventoryDelta = 0;
+  for (const x of targets.sales) profitDelta -= (corrected - Number(x.before || 0)) * Number(x.item.qty || 0);
+  for (const x of targets.returns) if (x.item.restock) profitDelta += (corrected - Number(x.before || 0)) * Number(x.item.qty || 0);
+  for (const x of targets.devices) if (x.device.status === 'in') inventoryDelta += corrected - Number(x.before || 0);
+  return { profitDelta: r2(profitDelta), inventoryDelta: r2(inventoryDelta) };
+}
+A.costReview = encoded => {
+  if (!['owner', 'manager'].includes(me?.role)) return toast('Only a manager or owner can correct acquisition costs.', 'err');
+  let target; try { target = JSON.parse(decodeURIComponent(encoded)); } catch { return toast('Invalid cost correction target.', 'err'); }
+  const targets = correctionTargets(target); if (!targets || (!targets.devices.length && !targets.sales.length)) return toast('The selected record is no longer available.', 'err');
+  if (targets.ambiguous) return toast('This backup has return lines that cannot be safely matched to a repeated product line. Correct the return history manually first.', 'err');
+  const product = target.kind === 'device' ? prod(target.pid) : prod(targets.sales[0].item.pid), device = target.kind === 'device' ? targets.devices[0].device : null;
+  const current = target.kind === 'device' ? device.cost : targets.sales[0].item.cost, preview = correctionPreview(targets, Number(current) || 0);
+  const records = [...targets.sales.map(x => `Sale ${x.sale.no} (${x.sale.day})`), ...targets.returns.map(x => `Return ${x.ret.no} (${x.ret.day})`), ...targets.devices.map(x => { const purchase = db.purchases.find(pur => pur.no === x.device.purchase); return `${x.device.status === 'in' ? 'In-stock device' : 'Device'} ${x.device.imei} · ${purchase ? `Purchase ${purchase.no} (${purchase.day})` : 'Opening stock'}`; })];
+  costReviewPending = { target, fingerprint: JSON.stringify(targets.sales.map(x => [x.sale.id, x.index, x.before]).concat(targets.returns.map(x => [x.ret.id, x.index, x.before]), targets.devices.map(x => [x.device.id, x.before]))) };
+  modal('Verify acquisition cost', `<p><b>${esc(product?.name || 'Product')}</b> · ${esc(device?.imei || targets.sales[0]?.sale.no || '')}</p><p>Recorded cost: <b>${current === undefined ? 'missing' : money(current)}</b> · Current product default: <b>${money(product?.cost)}</b></p><p>${targets.sales.length} sale line(s), ${targets.returns.length} return line(s), ${targets.devices.length} inventory device(s) will be updated to the verified cost. The purchase invoice cost, sale revenue, taxes, payments, balances and stock quantity will not change.</p><div class="mut sm">Affected records: ${esc(records.join(' · ') || 'No linked completed transactions')}</div><label class="f"><span>Verified acquisition cost *</span><input id="correctedCost" type="number" min="0" step="0.01" value="${esc(current ?? '')}" required></label><label class="f"><span>Correction reason *</span><textarea id="correctionReason" rows="3" maxlength="500" required placeholder="Explain how the actual cost was verified"></textarea></label>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="applyCostCorrection">Review impact</button>`, true);
+};
+A.applyCostCorrection = async (id, el) => {
+  if (!costReviewPending || !['owner', 'manager'].includes(me?.role)) return toast('Cost correction session expired. Open the record again.', 'err');
+  const raw = $('#correctedCost')?.value, corrected = Number(raw), reason = ($('#correctionReason')?.value || '').trim();
+  if (raw === '' || !Number.isFinite(corrected) || corrected < 0) return toast('Enter a valid non-negative verified cost. Zero is allowed when verified.', 'err');
+  if (!reason) return toast('Enter why this cost was verified.', 'err');
+  const target = costReviewPending.target, targets = correctionTargets(target);
+  const fingerprint = JSON.stringify(targets.sales.map(x => [x.sale.id, x.index, x.before]).concat(targets.returns.map(x => [x.ret.id, x.index, x.before]), targets.devices.map(x => [x.device.id, x.before])));
+  if (fingerprint !== costReviewPending.fingerprint) { costReviewPending = null; closeTop(); return toast('A related record changed. Reopen the review before applying a correction.', 'err'); }
+  const impact = correctionPreview(targets, corrected), lines = [
+    ...targets.sales.map(x => `Invoice ${x.sale.no}: ${money(x.before)} → ${money(corrected)}`),
+    ...targets.returns.map(x => `Return ${x.ret.no}: ${money(x.before)} → ${money(corrected)}`),
+    ...targets.devices.map(x => `${x.device.imei} (${x.device.status}): ${money(x.before)} → ${money(corrected)}`)
+  ];
+  const impactText = `Expected gross/net profit change: ${impact.profitDelta >= 0 ? '+' : ''}${money(impact.profitDelta)}. In-stock valuation change: ${impact.inventoryDelta >= 0 ? '+' : ''}${money(impact.inventoryDelta)}.\n${lines.join('\n')}`;
+  closeTop();
+  if (!(await confirmDlg(`${impactText}\n\nApply this verified cost correction? This changes historical cost snapshots and reports, and cannot be removed from the audit history.`, 'Apply correction'))) return;
+  if (LIVE_WEB && (cloudMutationId || localStorage.getItem(LS_KEY + ':pending'))) { await flush(); await syncCloud(); if (cloudMutationId || cloudLastError) return toast(`Correction stopped: pending cloud changes must sync first. ${cloudLastError || ''}`.trim(), 'err'); }
+  if (window.posApi) { try { await window.posApi.save(db); } catch (error) { return toast(`Correction stopped: current data could not be saved before backup (${error.message}).`, 'err'); } const backup = await window.posApi.backupNow(); if (!backup?.ok) return toast(`Correction stopped: the safety backup failed (${backup?.error || 'unknown error'}).`, 'err'); }
+  else if (!LIVE_WEB) {
+    const snapshot = JSON.stringify(db), verified = JSON.stringify(JSON.parse(snapshot));
+    if (verified !== snapshot) return toast('Correction stopped: the safety copy could not be verified.', 'err');
+    download(`POS360_cost_correction_backup_${ymd()}.json`, snapshot, 'application/json');
+    if (!(await confirmDlg('A verified JSON safety copy has been prepared for download. Confirm that you saved it before applying this correction.', 'I saved the backup'))) return;
+  }
+  const beforeSnapshot = JSON.stringify(db);
+  const record = { id: uid(), at: nowISO(), user: me.name, userId: me.id || '', role: me.role, reason, kind: target.kind, targetLabel: target.kind === 'device' ? `${prod(target.pid)?.name || ''} · ${targets.devices[0].device.imei}` : `Sale ${targets.sales[0].sale.no} · ${targets.sales[0].item.name}`, previousCost: targets.devices[0]?.before ?? targets.sales[0]?.before, correctedCost: corrected, impact, changes: [] };
+  for (const x of targets.devices) { x.device.originalCost ??= x.before; x.device.cost = corrected; x.device.costHistory = Array.isArray(x.device.costHistory) ? x.device.costHistory : []; x.device.costHistory.push({ correctionId: record.id, at: record.at, user: record.user, previous: x.before, value: corrected, reason }); record.changes.push({ type: 'device', productId: x.product.id, deviceId: x.device.id, previous: x.before, value: corrected }); }
+  for (const x of targets.sales) { x.item.originalCost ??= x.before; x.item.cost = corrected; x.item.costCorrectionId = record.id; record.changes.push({ type: 'sale', saleId: x.sale.id, itemIndex: x.index, previous: x.before, value: corrected }); }
+  for (const x of targets.returns) { x.item.originalCost ??= x.before; x.item.cost = corrected; x.item.costCorrectionId = record.id; record.changes.push({ type: 'return', returnId: x.ret.id, itemIndex: x.index, previous: x.before, value: corrected }); }
+  db.costCorrections = Array.isArray(db.costCorrections) ? db.costCorrections : []; db.costCorrections.push(record);
+  log('cost correction', `${record.kind} ${record.targetLabel}: ${money(record.previousCost)} → ${money(corrected)}; ${reason}`);
+  try { await persistVerifiedCostCorrection(beforeSnapshot); }
+  catch (error) { db = JSON.parse(beforeSnapshot); costReviewPending = null; P.costHealth(); return toast(`Correction was not saved: ${error.message}. The previous records remain intact.`, 'err'); }
+  costReviewPending = null; P.costHealth(); toast('Verified cost correction recorded. Historical reports now reflect the approved cost.');
+};
 
 /* ================= TAX & CHARGES ================= */
 P.taxes = () => {
@@ -424,7 +580,7 @@ P.settings = async () => {
 <p class="mut sm">Folder in use: ${esc(b.dir)}</p>${tbl(['When', 'Type', 'Result'], b.log.map(l => `<tr><td>${dt(l.at)}</td><td>${l.kind}</td><td><span class="badge ${l.ok ? 'b-ok' : 'b-bad'}">${l.ok ? 'OK' : 'FAILED'}</span> <small>${esc(l.ok ? l.file : l.error)}</small></td></tr>`), 'No backups yet')}`; }
   const f = (k, l, t = 'text') => `<label class="f"><span>${l}</span><input data-in="set" data-n="${k}" type="${t}" value="${esc(s[k])}"></label>`;
   const lic = licenseInfo ? `<p class="mut">Status: <b>${licenseInfo.type === 'permanent' ? 'Permanent' : licenseInfo.active ? `${licenseInfo.type === 'trial' ? '24-hour trial' : licenseInfo.type === 'monthly' ? '30-day license' : '7-day license'} · expires ${dt(licenseInfo.expiresAt)}` : 'Expired'}</b></p>` : '<p class="mut">License management is available in the desktop app.</p>';
-  view(`${hdr('Settings & Backup')}<div class="grid2"><div class="card"><h3>Business identity & receipts</h3><div class="fg">${f('business', 'Business / POS name')}${f('tagline', 'Slogan / tagline')}${f('description', 'Business description')}${f('phone', 'Phone')}${f('address', 'Address')}${f('email', 'Email')}${f('currency', 'Currency symbol')}<div class="f full"><span>Business logo</span><div style="display:flex;align-items:center;gap:12px"><img ${s.logoData ? `src="${esc(s.logoData)}"` : ''} alt="Logo preview" style="width:56px;height:56px;object-fit:contain;background:#fff;border-radius:8px"><button class="btn" data-act="pickLogo">Choose logo…</button>${s.logoData ? '<button class="btn btn-d" data-act="removeLogo">Remove</button>' : ''}</div></div><div class="f full"><span>Authorized signature image (for quotation / invoice documents)</span><div style="display:flex;align-items:center;gap:12px">${s.signatureData ? `<img src="${esc(s.signatureData)}" alt="Signature preview" style="width:130px;height:48px;object-fit:contain;background:#fff;border:1px solid var(--bd);border-radius:6px">` : '<span class="mut">No signature saved</span>'}<button class="btn" data-act="pickSignature">Choose signature…</button>${s.signatureData ? '<button class="btn btn-d" data-act="removeSignature">Remove</button>' : ''}</div></div>${f('invPrefix', 'Invoice prefix')}${f('purPrefix', 'Purchase prefix')}${f('lowStock', 'Default low-stock level', 'number')}${f('maxDiscountPct', 'Max cashier discount %', 'number')}${f('payMethods', 'Payment methods (comma separated)')}${f('attendanceStart', 'Attendance start time', 'time')}<label class="f"><span>Invoice / receipt size</span><select data-in="set" data-n="receiptSize">${[['auto','Auto (fits any printer paper)'],['80','80 mm thermal'],['58','58 mm thermal'],['custom','Custom roll width'],['A4','A4 sheet'],['Letter','Letter sheet']].map(([x, label]) => `<option value="${x}" ${x == s.receiptSize ? 'selected' : ''}>${label}</option>`).join('')}</select></label>${f('footer', 'Receipt footer')}${f('returnPolicy', 'Return policy')}${f('warranty', 'Warranty text')}</div></div>
+  view(`${hdr('Settings & Backup')}<div class="grid2"><div class="card"><h3>Business identity & receipts</h3><div class="fg">${f('business', 'Business / POS name')}${f('tagline', 'Slogan / tagline')}${f('description', 'Business description')}${f('phone', 'Phone')}${f('address', 'Address')}${f('email', 'Email')}${f('currency', 'Currency symbol')}<div class="f full"><span>Business logo</span><div style="display:flex;align-items:center;gap:12px"><img ${s.logoData ? `src="${esc(s.logoData)}"` : ''} alt="Logo preview" style="width:56px;height:56px;object-fit:contain;background:#fff;border-radius:8px"><button class="btn" data-act="pickLogo">Choose logo…</button>${s.logoData ? '<button class="btn btn-d" data-act="removeLogo">Remove</button>' : ''}</div></div><div class="f full"><span>Authorized signature image (for quotation / invoice documents)</span><div style="display:flex;align-items:center;gap:12px">${s.signatureData ? `<img src="${esc(s.signatureData)}" alt="Signature preview" style="width:130px;height:48px;object-fit:contain;background:#fff;border:1px solid var(--bd);border-radius:6px">` : '<span class="mut">No signature saved</span>'}<button class="btn" data-act="pickSignature">Choose signature…</button>${s.signatureData ? '<button class="btn btn-d" data-act="removeSignature">Remove</button>' : ''}</div></div>${f('invPrefix', 'Invoice prefix')}${f('purPrefix', 'Purchase prefix')}${f('lowStock', 'Default low-stock level', 'number')}${f('maxDiscountPct', 'Max cashier discount %', 'number')}<label class="f"><span>Below-cost sale protection</span><select data-in="set" data-n="belowCostMode">${[['approval','Manager approval (recommended)'],['block','Strictly block below-cost sales'],['warning','Warn and require manager confirmation']].map(([x, label]) => `<option value="${x}" ${x === (s.belowCostMode || 'block') ? 'selected' : ''}>${label}</option>`).join('')}</select></label><p class="mut full sm">The warning uses the actual saved acquisition cost, final price after discounts, and expected loss. Cashiers cannot approve. Existing shops keep strict blocking until an owner changes this setting.</p>${f('payMethods', 'Payment methods (comma separated)')}${f('attendanceStart', 'Attendance start time', 'time')}<label class="f"><span>Invoice / receipt size</span><select data-in="set" data-n="receiptSize">${[['auto','Auto (fits any printer paper)'],['80','80 mm thermal'],['58','58 mm thermal'],['custom','Custom roll width'],['A4','A4 sheet'],['Letter','Letter sheet']].map(([x, label]) => `<option value="${x}" ${x == s.receiptSize ? 'selected' : ''}>${label}</option>`).join('')}</select></label>${f('footer', 'Receipt footer')}${f('returnPolicy', 'Return policy')}${f('warranty', 'Warranty text')}</div></div>
 <div class="card"><h3>Appearance</h3><div class="fg"><label class="f"><span>Theme colour</span><input type="color" data-in="set" data-n="accent" value="${s.accent}" style="height:40px"></label><label class="f ck"><input type="checkbox" data-in="set" data-n="dark" ${s.dark ? 'checked' : ''}> Dark mode</label></div><br><h3>Customer display</h3><p class="mut">Show the live basket, discounts, tax and total in a separate customer-facing window.</p><label class="f ck"><input type="checkbox" data-in="customerDisplay" ${s.customerDisplay ? 'checked' : ''}> Enable customer display</label><br><button class="btn btn-p" data-act="openCustomerDisplay" ${s.customerDisplay ? '' : 'disabled'}>Open customer display</button><br><br><h3>License</h3>${lic}<form id="licenseSettings" class="fg"><label class="f"><span>License key</span><input name="key" autocomplete="off" required placeholder="Enter license key"></label><button class="btn btn-p" type="submit">Activate license</button></form><br><h3>Data</h3><p class="mut sm">Data file: ${esc(dp || 'browser storage')}</p><button class="btn" data-act="exportAll">Export all data (JSON)</button> <button class="btn" data-act="importAll">Import data (JSON)</button><br><br><button class="btn" data-act="demo">Load demo data</button> <button class="btn" data-act="rmDemo">Remove demo data</button></div></div><br><div class="card"><h3>System update</h3><p class="mut">Updates are checked and downloaded only when you choose Check for updates. Screen updates are verified before they are offered; choose Restart to apply update when you are ready. Desktop app updates are installed only after you choose Install and restart. Your shop data stays on this computer.</p><label class="f full"><span>Update server URL</span><input id="updateManifestUrl" type="url" placeholder="https://pos360live.vercel.app/updates/latest.json" value="${esc(s.updateManifestUrl || '')}"></label><br><button class="btn" data-act="checkUpdate">Check for updates</button> <button class="btn btn-p" id="applyUiUpdateBtn" data-act="applyUiUpdate" hidden>Restart to apply update</button> <button class="btn btn-p" data-act="installUpdate" hidden>Install and restart</button><div id="updateStatus" class="mut sm" style="margin-top:10px"></div></div><br><div class="card"><h3>Backup & Restore</h3>${bk}</div>`);
   const phoneField = $('[data-in="set"][data-n="phone"]')?.closest('.f');
   phoneField?.insertAdjacentHTML('afterend', `${f('phone2', 'Additional phone (optional)')}<div class="f full"><small class="mut">The additional business phone appears beside the main number on invoices and receipts.</small></div>`);

@@ -27,6 +27,8 @@ P.dashboard = async () => {
   const shift = db.shifts.find(s => !s.closeAt);
   view(`${hdr('Dashboard', `<span class="mut">${new Date().toDateString()}</span>`)}
 <div class="filters"><label class="mut">From <input type="date" data-in="dashFrom" value="${esc(df.from)}"></label><label class="mut">To <input type="date" data-in="dashTo" value="${esc(df.to)}"></label><button class="btn" data-act="dashToday">Today</button><button class="btn" data-act="dashMonth">This month</button></div>
+${period.incompleteCosts ? `<div class="card" role="alert" style="border-color:var(--bad);margin-bottom:12px"><b>Profit is incomplete:</b> ${period.incompleteCosts} sale or restocked-return cost record(s) in this period are missing or invalid. Review <button class="btn btn-s" data-act="nav" data-id="costHealth">Inventory Cost Health</button>.</div>` : ''}
+${period.lossSales.length ? `<div class="card" style="margin-bottom:12px"><b>Loss-making transactions in this period</b>${tbl(['Invoice', 'Date', 'Items', '>Cost loss after discounts', ''], period.lossSales.map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}</div>` : ''}
 <div class="cards">
 <div class="card stat acc"><small>Today's Sales</small><b>${money(td.netSales)}</b></div>
 <div class="card stat"><small>Transactions Today</small><b>${td.count}</b></div>
@@ -37,7 +39,7 @@ P.dashboard = async () => {
 <div class="cards">
 <div class="card stat"><small>Month Sales</small><b>${money(mo.netSales)}</b></div>
 <div class="card stat"><small>Month Gross Profit</small><b>${money(mo.gp)}</b></div>
-<div class="card stat"><small>Stock Value (at cost)</small><b>${money(stockValue())}</b></div>
+<div class="card stat"><small>Stock Value (recorded cost)</small><b>${money(stockValue())}</b>${stockValueSummary().incomplete ? `<small class="b-bad">${stockValueSummary().incomplete} incomplete cost(s)</small>` : ''}</div>
 <div class="card stat"><small>Customers Owe Us</small><b>${money(recv)}</b></div>
 <div class="card stat"><small>We Owe Suppliers</small><b>${money(pay)}</b></div></div>
 <div class="card"><b>Daily net profit</b>${dayKeys.length ? tbl(['Date', 'Net sales', 'Gross profit', 'Expenses', '>Net profit'], dayKeys.map(d => { const s = stats(d, d); return `<tr><td>${d}</td><td class="r">${money(s.netSales)}</td><td class="r">${money(s.gp)}</td><td class="r">${money(s.exp)}</td><td class="r" style="color:${s.net < 0 ? 'var(--bad)' : 'var(--ok)'}"><b>${money(s.net)}</b></td></tr>`; })) : '<div class="empty">No sales, returns or expenses in this date range</div>'}</div><br>
@@ -70,14 +72,43 @@ function posTotals() {
   const tax = r2(charges.reduce((sum, c) => sum + c.amount, 0));
   return { gross: r2(gross), lineDisc: r2(ld), billDisc: bd, tax, charges, total: r2(base + tax), itemsNet: r2(after) };
 }
+function cartAcquisitionCost(item, product) {
+  if (ps.adjustmentId) {
+    const original = db.sales.find(s => s.id === ps.adjustmentId)?.items?.find(i => i.pid === item.pid && (i.dev || '') === (item.dev || ''));
+    if (original) { const state = costState(item.cost); return { value: state === 'valid' || state === 'zero' ? Number(item.cost) : null, state, source: 'historical-snapshot' }; }
+  }
+  return resolvedCost(product, item?.dev);
+}
 function saleUnitFloor(item, product, customer = ps.cust ? cust(ps.cust) : null) {
-  const cost = Math.max(0, num(product?.cost));
-  const floor = Math.max(cost, num(product?.minPrice), 0) || Math.max(0, num(product?.price));
+  const resolved = cartAcquisitionCost(item, product);
+  const cost = resolved.value;
+  const configuredFloor = Math.max(S().belowCostMode === 'block' && cost !== null ? cost : 0, num(product?.minPrice), 0);
+  const floor = configuredFloor || (cost === 0 ? Math.max(0, num(product?.price)) : 0);
   const wholesale = num(product?.wholesale);
   // A configured wholesale tier remains valid when it is below the retail
   // minimum, but it cannot be discounted further or sold below cost.
-  if (customer?.type === 'Wholesale' && wholesale > 0 && wholesale >= cost && wholesale < floor && Math.abs(num(item.price) - wholesale) < 0.005) return wholesale;
+  if (customer?.type === 'Wholesale' && wholesale > 0 && (cost === null || wholesale >= cost) && wholesale < floor && Math.abs(num(item.price) - wholesale) < 0.005) return wholesale;
   return floor;
+}
+function saleCostAssessment(items, totals) {
+  const netBeforeBillDiscount = items.reduce((sum, item) => sum + Math.max(0, num(item.qty) * num(item.price) - num(item.disc)), 0);
+  return items.map(item => {
+    const product = prod(item.pid), resolved = cartAcquisitionCost(item, product), lineNet = Math.max(0, num(item.qty) * num(item.price) - num(item.disc));
+    const billShare = netBeforeBillDiscount > 0 ? totals.billDisc * lineNet / netBeforeBillDiscount : 0;
+    const net = r2(lineNet - billShare), cost = resolved.value === null ? null : r2(resolved.value * num(item.qty));
+    return { item, product, state: resolved.state, cost, net, loss: cost === null ? null : r2(Math.max(0, cost - net)) };
+  });
+}
+function belowCostLines(items, totals) { return saleCostAssessment(items, totals).filter(x => x.loss > 0.005); }
+function savedSaleGrossLoss(sale) {
+  const beforeBill = (sale.items || []).reduce((sum, i) => sum + Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0), 0);
+  return r2((sale.items || []).reduce((sum, i) => {
+    const line = Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0), bill = beforeBill > 0 ? Number(sale.billDisc || 0) * line / beforeBill : 0;
+    return sum + Math.max(0, Number(i.cost || 0) * Number(i.qty || 0) - (line - bill));
+  }, 0));
+}
+function costApprovalFingerprint(items, totals) {
+  return JSON.stringify({ lines: items.map(i => [i.pid, i.dev || '', num(i.qty), num(i.price), num(i.disc), cartAcquisitionCost(i, prod(i.pid)).value]), billDisc: totals.billDisc });
 }
 function posDiscountError(items, totals) {
   const requestedBillDiscount = ps.dType === 'pct' ? r2(totals.itemsNet * num(ps.dVal) / 100) : r2(num(ps.dVal));
@@ -89,6 +120,8 @@ function posDiscountError(items, totals) {
     const product = prod(item.pid), qty = num(item.qty), price = num(item.price), discount = num(item.disc), lineGross = qty * price;
     if (!product || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(discount) || discount < 0) return 'Enter valid item prices and discounts';
     if (discount > lineGross + 0.005) return `Discount on ${product.name} cannot exceed its line total`;
+    const resolved = cartAcquisitionCost(item, product);
+    if (resolved.value === null) return `${product.name}: acquisition cost is ${resolved.state}. Verify the cost before selling.`;
     const lineNet = lineGross - discount, floor = saleUnitFloor(item, product);
     if (lineNet + 0.005 < floor * qty) return `${product.name}: discounted price cannot be below ${money(floor)} per ${measureUnit(product)}`;
     lineNets.push({ item, product, qty, lineNet, floor });
@@ -103,6 +136,9 @@ function posDiscountError(items, totals) {
   const discountPct = totals.gross > 0 ? (totals.lineDisc + requestedBillDiscount) / totals.gross * 100 : 0;
   const maxPct = Math.max(0, num(S().maxDiscountPct));
   if (me?.role === 'cashier' && discountPct > maxPct + 0.005) return `Discount ${discountPct.toFixed(1)}% exceeds limit (${maxPct}%). Manager approval needed.`;
+  const losses = belowCostLines(items, totals);
+  if (losses.length && S().belowCostMode === 'block') return `${losses.map(x => `${x.product.name}: cost ${money(x.cost / x.item.qty)}, selling ${money(x.net / x.item.qty)}, loss ${money(x.loss)}`).join('; ')}. Below-cost sales are blocked.`;
+  if (losses.length && !['approval', 'warning'].includes(S().belowCostMode)) return 'Choose a valid below-cost protection mode in Settings.';
   return '';
 }
 const measureUnit = p => ['kg', 'L'].includes(p?.unit) ? p.unit : 'each';
@@ -127,6 +163,7 @@ ${ps.customerReady ? `<div class="card" style="margin-bottom:12px;display:flex;a
 <div class="pgrid" id="grid"></div></div>
 <div class="card cartbox"><div class="hdr" style="margin:0"><b style="font-size:17px">${editing ? `Invoice ${esc(editing.no)}` : 'Current Bill'}</b><span class="sp"></span>${editing ? `<button class="btn btn-s" data-act="cancelSaleAdjustment">Cancel adjustment</button>` : `<button class="btn btn-s" data-act="holdSale">Hold</button><button class="btn btn-s" data-act="resumeSale">Held (${db.held.length})</button>`}<button class="btn btn-s btn-d" data-act="clearCart">Clear</button></div>
 <div class="lines" id="lines"></div>
+<div id="costWarning" aria-live="polite"></div>
 <div class="filters" style="margin:0 0 6px"><span class="mut" style="align-self:center">Bill discount</span><input data-in="dval" type="number" min="0" value="${ps.dVal || ''}" style="width:90px">${sel('dtype', [['amt', money(0).split(' ')[0]], ['pct', '%']], ps.dType)}</div>
 <div id="tots"></div>
 <div class="filters" style="margin:6px 0 0">${sel('m1', methods().concat(['Credit']), ps.m1)}<input data-in="a1" type="number" placeholder="Amount (blank = full)" value="${ps.a1}" style="flex:1"></div>
@@ -184,8 +221,18 @@ function drawCart() {
 }
 function drawTots() {
   const t = posTotals(), a2 = num(ps.a2), a1 = ps.a1 === '' ? Math.max(t.total - a2, 0) : num(ps.a1), sum = r2(a1 + a2);
+  drawCostWarning(t);
   $('#tots').innerHTML = `<div class="tot"><span>Subtotal</span><span>${money(t.gross)}</span></div><div class="tot"><span>Discount</span><span>-${money(t.lineDisc + t.billDisc)}</span></div>${t.charges.map(c => `<div class="tot"><span>${esc(c.name)} (${c.rate}%)</span><span>${money(c.amount)}</span></div>`).join('')}<div class="tot big"><span>TOTAL</span><span>${money(t.total)}</span></div><div class="tot"><span>Change due</span><b>${money(Math.max(sum - t.total, 0))}</b></div>${sum < t.total - 0.005 ? `<div class="tot" style="color:var(--bad)"><span>Balance (credit)</span><b>${money(t.total - sum)}</b></div>` : ''}`;
   syncCustomerDisplay(t);
+}
+function drawCostWarning(t = posTotals()) {
+  const el = $('#costWarning'); if (!el) return;
+  const assessed = saleCostAssessment(cart, t), missing = assessed.filter(x => x.state !== 'valid' && x.state !== 'zero'), losses = assessed.filter(x => x.loss > 0.005);
+  if (missing.length) { el.innerHTML = `<div class="card" role="alert" style="border-color:var(--bad);margin:8px 0"><b>Cost verification needed.</b> ${esc(missing.map(x => `${x.product?.name || 'Item'}: ${x.state} acquisition cost`).join('; '))}. Checkout is blocked until the applicable cost is verified.</div>`; return; }
+  if (!losses.length) { el.replaceChildren(); return; }
+  const lines = losses.map(x => `${x.product.name}${x.item.imei ? ` (${x.item.imei})` : ''}: cost ${money(x.cost / x.item.qty)}, selling ${money(x.net / x.item.qty)}, expected loss ${money(x.loss)}`).join(' · ');
+  const policy = S().belowCostMode === 'block' ? 'This sale will be blocked.' : me?.role === 'cashier' ? 'A manager or owner must approve this sale.' : 'A manager or owner must confirm and enter a reason before checkout.';
+  el.innerHTML = `<div class="card" role="alert" style="border-color:var(--bad);margin:8px 0"><b>Below acquisition cost:</b> ${esc(lines)}. ${esc(policy)}</div>`;
 }
 function syncCustomerDisplay(t = posTotals()) {
   if (window.posApi && S().customerDisplay) window.posApi.updateCustomerDisplay({ business: S().business, description: S().description, tagline: S().tagline, logo: S().logoData, footer: S().footer, accent: S().accent, currency: S().currency, mode: ps.customerReady ? (cart.length ? 'bill' : 'ready') : 'idle', phone: ps.customerPhone, customer: ps.cust ? cust(ps.cust)?.name : '', items: cart.map(i => ({ name: i.name, qty: i.qty, price: i.price, lineTotal: r2(i.qty * i.price - i.disc) })), subtotal: t.gross, discount: r2(t.lineDisc + t.billDisc), charges: t.charges, tax: t.tax, taxRate: S().taxRate, total: t.total });
@@ -203,7 +250,7 @@ function addToCart(p, dev) {
   if (ex) ex.qty++; else pushLine(p, null);
   drawCart();
 }
-function pushLine(p, d) { cart.push({ pid: p.id, name: p.name, unit: measureUnit(p), qty: 1, price: ps.cust && cust(ps.cust)?.type === 'Wholesale' && p.wholesale ? p.wholesale : p.price, disc: 0, cost: d && d.cost ? d.cost : p.cost, dev: d ? d.id : null, imei: d ? d.imei : '', warrantyM: p.warranty || 0 }); drawCart(); }
+function pushLine(p, d) { const cost = resolvedCost(p, d); cart.push({ pid: p.id, name: p.name, unit: measureUnit(p), qty: 1, price: ps.cust && cust(ps.cust)?.type === 'Wholesale' && p.wholesale ? p.wholesale : p.price, disc: 0, cost: cost.value, dev: d ? d.id : null, imei: d ? d.imei : '', warrantyM: p.warranty || 0 }); drawCart(); }
 A.pickDev = id => { const [pid, did] = id.split('|'), p = prod(pid); pushLine(p, p.devs.find(d => d.id === did)); closeTop(); $('#scan')?.focus(); };
 A.addProd = id => { addToCart(prod(id)); $('#scan')?.focus(); };
 A.qtyP = n => { const i = cart[+n], p = prod(i.pid), orig = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.find(x=>x.pid===i.pid&&!x.dev)?.qty||0 : 0; if (i.qty + 1 > p.stock + orig) return toast('Not enough stock', 'err'); i.qty++; drawCart(); };
@@ -215,7 +262,7 @@ A.resumeSale = () => {
   if (!db.held.length) return toast('No held bills');
   modal('Held bills', tbl(['Time', 'Items', ''], db.held.map(h => `<tr><td>${dt(h.at)}</td><td>${h.cart.length}</td><td class="r"><button class="btn btn-s btn-p" data-act="loadHeld" data-id="${h.id}">Resume</button> <button class="btn btn-s btn-d" data-act="delHeld" data-id="${h.id}">Delete</button></td></tr>`)));
 };
-A.loadHeld = id => { const h = db.held.find(x => x.id === id); if (cart.length) return toast('Finish or hold the current bill first', 'err'); cart = h.cart; ps.cust = h.cust || ''; ps.customerReady = !!cust(ps.cust); ps.customerPhone = cust(ps.cust)?.phone || ''; db.held = db.held.filter(x => x !== h); save(); closeTop(); P.pos(); };
+A.loadHeld = id => { const h = db.held.find(x => x.id === id); if (cart.length) return toast('Finish or hold the current bill first', 'err'); cart = h.cart; cart.forEach(i => { const p = prod(i.pid); if (p) i.cost = resolvedCost(p, i.dev).value; }); ps.cust = h.cust || ''; ps.customerReady = !!cust(ps.cust); ps.customerPhone = cust(ps.cust)?.phone || ''; db.held = db.held.filter(x => x !== h); save(); closeTop(); P.pos(); };
 A.delHeld = id => { db.held = db.held.filter(x => x.id !== id); save(); closeTop(); };
 I.posq = v => { ps.q = v; drawGrid(); }; I.poscat = v => { ps.cat = v; drawGrid(); };
 I.adjustmentReason = v => { ps.adjustmentReason = v; };
@@ -230,11 +277,21 @@ function scanned(code) {
   for (const q of db.products) { const d = q.devs.find(x => x.imei === c || x.imei2 === c); if (d) { if (d.status !== 'in') return toast(`Device ${c} is ${d.status}`, 'err'); return addToCart(q, d); } }
   toast('Unknown barcode: ' + c, 'err');
 }
-A.completeSale = () => {
+A.completeSale = async (costApproval = null) => {
   if (ps.adjustmentId) return A.completeSaleAdjustment(ps.adjustmentId);
   if (!cart.length) return toast('Cart is empty', 'err');
   const t = posTotals(), c = ps.cust ? cust(ps.cust) : null;
   const discountError = posDiscountError(cart, t); if (discountError) return toast(discountError, 'err');
+  const losses = belowCostLines(cart, t);
+  if (losses.length) {
+    if (!['owner', 'manager'].includes(me?.role)) return toast('A manager or owner must approve this below-cost sale.', 'err');
+    const fingerprint = costApprovalFingerprint(cart, t), summary = losses.map(x => `${x.product.name}${x.item.imei ? ` (${x.item.imei})` : ''}: acquisition cost ${money(x.cost / x.item.qty)}, final selling price ${money(x.net / x.item.qty)}, expected loss ${money(x.loss)}`).join('\n');
+    if (!costApproval || costApproval.fingerprint !== fingerprint || !String(costApproval.reason || '').trim()) {
+      const ov = modal(S().belowCostMode === 'approval' ? 'Manager approval required' : 'Below-cost sale warning', `<p>Review the actual acquisition cost and final selling price after all discounts.</p><pre style="white-space:pre-wrap">${esc(summary)}</pre><label class="f"><span>Approval reason *</span><input id="costApprovalReason" required maxlength="300" placeholder="Reason for this below-cost sale"></label>`, `<button class="btn" data-act="closeModal">Cancel sale</button><button class="btn btn-p" data-act="approveBelowCost">Approve and complete sale</button>`, true);
+      ov.dataset.costApprovalFingerprint = fingerprint;
+      return;
+    }
+  }
   const need = {};
   for (const i of cart) { const p = prod(i.pid); if (!p) return toast('Product missing', 'err');
     if (!Number.isFinite(i.qty) || i.qty <= 0 || (measureUnit(p) === 'each' && !Number.isInteger(i.qty))) return toast(`Enter a valid quantity for ${p.name}`, 'err');
@@ -248,9 +305,10 @@ A.completeSale = () => {
   if (due > 0.005 && !c) return toast('Select a customer for credit / part payment', 'err');
   if (due > 0.005 && c.limit && (c.balance || 0) + due > c.limit) return toast('Customer credit limit exceeded', 'err');
   const s = { id: uid(), no: nextNo('sale', S().invPrefix), at: nowISO(), day: ymd(), user: me.name, customerId: c ? c.id : '', status: 'done',
-    items: cart.map(i => ({ pid: i.pid, name: i.name, unit: i.unit || measureUnit(prod(i.pid)), qty: i.qty, price: i.price, disc: i.disc, cost: i.cost, dev: i.dev, imei: i.imei, warrantyM: i.warrantyM, returned: 0 })),
+    items: cart.map(i => { const p = prod(i.pid), d = i.dev ? p?.devs?.find(x => x.id === i.dev) : null, resolved = resolvedCost(p, d); return ({ pid: i.pid, name: i.name, unit: i.unit || measureUnit(p), qty: i.qty, price: i.price, disc: i.disc, cost: resolved.value, dev: i.dev, imei: i.imei, warrantyM: i.warrantyM, returned: 0 }); }),
     itemsGross: t.gross, lineDisc: t.lineDisc, billDisc: t.billDisc, itemsNet: t.itemsNet, chargeLines: t.charges, tax: t.tax, total: t.total, paid, change, pays };
   const now = new Date();
+  if (costApproval) s.belowCostApproval = costApproval;
   for (const i of s.items) { const p = prod(i.pid);
     if (i.dev) { const d = p.devs.find(x => x.id === i.dev); d.status = 'sold'; d.saleId = s.id; d.soldAt = s.at; d.warrantyEnd = i.warrantyM ? ymd(new Date(now.getFullYear(), now.getMonth() + i.warrantyM, now.getDate())) : ''; recount(p); }
     else p.stock = Math.round((p.stock - i.qty) * 1000000) / 1000000;
@@ -259,6 +317,17 @@ A.completeSale = () => {
   db.sales.push(s); const sourceQuote = db.quotations?.find(q => q.status === 'accepted' && q.customerId === s.customerId && q.items.length === s.items.length && q.items.every((qi, n) => qi.pid === s.items[n].pid && num(qi.qty) === num(s.items[n].qty) && r2(Math.max(num(prod(qi.pid)?.price) - num(qi.price), 0) * num(qi.qty)) === r2(num(s.items[n].disc)))); if (sourceQuote) { sourceQuote.status = 'converted'; sourceQuote.saleId = s.id; sourceQuote.convertedAt = s.at; } log('sale', s.no + ' ' + money(s.total)); save();
   cart = []; ps.a1 = ps.a2 = ''; ps.m2 = ''; ps.dVal = 0; ps.cust = ''; ps.customerReady = false; ps.phonePadOpen = false; ps.customerPhone = ''; ps.customerName = ''; ps.customerMessage = '';
   showReceipt(s); P.pos();
+};
+ A.approveBelowCost = async (id, el) => {
+  const ov = el.closest('.ov'), reason = ($('#costApprovalReason')?.value || '').trim(), totals = posTotals();
+  if (!reason) return toast('Enter a reason for the below-cost approval.', 'err');
+  if (ov?.dataset.costApprovalFingerprint !== costApprovalFingerprint(cart, totals)) { closeTop(); return toast('The cart or acquisition costs changed. Review the warning again.', 'err'); }
+  const losses = belowCostLines(cart, totals);
+  if (!losses.length) { closeTop(); return A.completeSale(); }
+  if (!['owner', 'manager'].includes(me?.role)) { closeTop(); return toast('A manager or owner must approve this below-cost sale.', 'err'); }
+  const approval = { at: nowISO(), user: me.name, userId: me.id || '', role: me.role, mode: S().belowCostMode, reason, fingerprint: ov.dataset.costApprovalFingerprint, losses: losses.map(x => ({ pid: x.item.pid, dev: x.item.dev || '', imei: x.item.imei || '', amount: x.loss })) };
+  closeTop();
+  return A.completeSale(approval);
 };
 function showReceipt(s) { modal('Sale ' + s.no, receipt(s), `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="printSale" data-id="${s.id}">🖨 Print receipt</button>`); }
 A.printSale = id => { const s = db.sales.find(x => x.id === id); if (s) printSaleDoc(s); };      // page size, margins and scaling come from Invoice → Printer & page setup (pages2.js)
@@ -288,7 +357,7 @@ A.adjustSale = id => {
   nav('pos');
 };
 A.cancelSaleAdjustment = async () => { if(cart.length&&!(await confirmDlg('Cancel this bill adjustment?')))return; cart=[]; ps.adjustmentId='';ps.adjustmentReason='';ps.cust='';ps.customerReady=false;ps.customerPhone='';ps.dVal=0;ps.a1=ps.a2='';nav('sales'); };
-A.completeSaleAdjustment = id => {
+A.completeSaleAdjustment = async (id, costApproval = null) => {
   const s=db.sales.find(x=>x.id===ps.adjustmentId); if(!s||s.status!=='done'||s.items.some(i=>i.returned))return toast('This bill can no longer be adjusted','err');
   const reason=String(ps.adjustmentReason||'').trim();
   const original=s.items.map(i=>({...i})), revised=cart.filter(i=>i.qty>0).map(i=>({...i,returned:num(i.returned||0)}));
@@ -296,6 +365,16 @@ A.completeSaleAdjustment = id => {
   const oldCounts={},newCounts={}; original.forEach(i=>{if(!i.dev)oldCounts[i.pid]=(oldCounts[i.pid]||0)+num(i.qty);}); revised.forEach(i=>{if(!i.dev)newCounts[i.pid]=(newCounts[i.pid]||0)+num(i.qty);});
   for(const pid of new Set([...Object.keys(oldCounts),...Object.keys(newCounts)])){const p=prod(pid),delta=(newCounts[pid]||0)-(oldCounts[pid]||0); if(delta>p.stock)return toast(`Only ${p.stock} additional ${p.name} in stock`,'err');}
   const t=posTotals(), discountError=posDiscountError(revised,t); if(discountError)return toast(discountError,'err');
+  const losses=belowCostLines(revised,t), priorLoss=savedSaleGrossLoss(s), newLoss=r2(losses.reduce((sum,x)=>sum+x.loss,0));
+  if (newLoss > priorLoss + 0.005) {
+    if (!['owner', 'manager'].includes(me?.role)) return toast('A manager or owner must approve this below-cost bill adjustment.', 'err');
+    const fingerprint = costApprovalFingerprint(revised, t);
+    if (!costApproval || costApproval.fingerprint !== fingerprint || !String(costApproval.reason || '').trim()) {
+      const summary = losses.map(x => `${x.product.name}${x.item.imei ? ` (${x.item.imei})` : ''}: cost ${money(x.cost / x.item.qty)}, final selling price ${money(x.net / x.item.qty)}, expected loss ${money(x.loss)}`).join('\n');
+      const ov = modal('Below-cost adjustment approval', `<p>Adjustment ${esc(s.no)} increases the expected loss from ${money(priorLoss)} to ${money(newLoss)}.</p><pre style="white-space:pre-wrap">${esc(summary)}</pre><label class="f"><span>Approval reason *</span><input id="adjustmentCostReason" required maxlength="300" placeholder="Reason for this below-cost adjustment"></label>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="approveSaleAdjustment" data-id="${s.id}">Approve adjustment</button>`, true);
+      ov.dataset.costApprovalFingerprint = fingerprint; return;
+    }
+  }
   const oldDue=r2(Math.max(0,num(s.total)-num(s.paid))), newDue=r2(Math.max(0,t.total-num(s.paid))), dueDelta=r2(newDue-oldDue), customer=cust(s.customerId);
   if(dueDelta>0.005&&customer?.limit&&num(customer.balance)+dueDelta>customer.limit)return toast('Customer credit limit exceeded','err');
   const stockDeltas={}; for(const pid of new Set([...Object.keys(oldCounts),...Object.keys(newCounts)]))stockDeltas[pid]=(oldCounts[pid]||0)-(newCounts[pid]||0);
@@ -311,7 +390,16 @@ A.completeSaleAdjustment = id => {
   for(const i of removedDevices){const p=prod(i.pid),d=p.devs.find(x=>x.id===i.dev);d.status='in';d.saleId='';d.soldAt='';d.warrantyEnd='';recount(p);move(p,1,'adjustment',s.no,reason||`Serialized device ${i.imei||i.dev} removed from bill`);}
   if(customer&&Math.abs(dueDelta)>0.005)customer.balance=r2(num(customer.balance)+dueDelta);
   s.change=r2(Math.max(0,num(s.paid)-s.total));const adjustment={at:nowISO(),user:me.name,reason,oldTotal:num(original.reduce((a,i)=>a+i.qty*i.price-i.disc,0)),newTotal:s.total,oldItems:original,newItems:s.items.map(i=>({...i})),dueDelta};s.adjustments=Array.isArray(s.adjustments)?s.adjustments:[];s.adjustments.push(adjustment);
+  if (costApproval) { s.belowCostApproval = costApproval; s.belowCostApprovals = Array.isArray(s.belowCostApprovals) ? s.belowCostApprovals : []; s.belowCostApprovals.push(costApproval); adjustment.belowCostApproval = costApproval; }
   log('sale adjustment',`${s.no}: ${reason || 'No reason provided'} (${money(adjustment.oldTotal)} → ${money(s.total)})`);save();cart=[];ps.adjustmentId='';ps.adjustmentReason='';ps.adjustmentCustomerPending=false;ps.dVal=0;ps.a1=ps.a2='';ps.cust='';ps.customerReady=false;nav('sales');toast('Bill adjusted');
+};
+A.approveSaleAdjustment = async (id, el) => {
+  const ov = el.closest('.ov'), reason = ($('#adjustmentCostReason')?.value || '').trim(), s = db.sales.find(x => x.id === id), totals = posTotals(), revised = cart.filter(i => i.qty > 0);
+  if (!reason) return toast('Enter a reason for the below-cost adjustment approval.', 'err');
+  if (!s || s.id !== ps.adjustmentId || ov?.dataset.costApprovalFingerprint !== costApprovalFingerprint(revised, totals)) { closeTop(); return toast('The cart or acquisition costs changed. Review the warning again.', 'err'); }
+  if (!['owner', 'manager'].includes(me?.role)) { closeTop(); return toast('A manager or owner must approve this adjustment.', 'err'); }
+  const losses = belowCostLines(revised, totals), approval = { at: nowISO(), user: me.name, userId: me.id || '', role: me.role, mode: S().belowCostMode, reason, fingerprint: ov.dataset.costApprovalFingerprint, losses: losses.map(x => ({ pid: x.item.pid, dev: x.item.dev || '', imei: x.item.imei || '', amount: x.loss })) };
+  closeTop(); return A.completeSaleAdjustment(id, approval);
 };
 A.voidSale = async id => {
   const s = db.sales.find(x => x.id === id); if (s.items.some(i => i.returned)) return toast('Sale has returns – cannot void', 'err');
@@ -327,14 +415,16 @@ A.returnSale = id => {
 };
 A.doReturn = (id, el) => {
   const s = db.sales.find(x => x.id === id), f = el.closest('.ov').querySelector('form'), items = []; let refund = 0;
+  const method = f.elements.rm.value, c = cust(s.customerId);
+  if (method === 'Reduce customer balance' && !c) return toast('No customer on this invoice', 'err');
   const ratio = s.itemsNet ? s.total / s.itemsNet : 1;
   s.items.forEach((i, n) => { const q = num(f.elements['q' + n]?.value); if (q <= 0 || q > i.qty - (i.returned || 0) || (measureUnit(prod(i.pid)) === 'each' && !Number.isInteger(q))) return; const amt = r2((i.qty * i.price - i.disc) / i.qty * q * ratio); refund += amt; items.push({ n, pid: i.pid, name: i.name, qty: q, amount: amt, cost: i.cost, dev: i.dev, imei: i.imei, restock: f.elements['r' + n].checked }); });
   if (!items.length) return toast('Enter a quantity to return', 'err');
-  refund = r2(refund); const tax = s.total ? r2(refund * s.tax / s.total) : 0, method = f.elements.rm.value;
+  refund = r2(refund); const tax = s.total ? r2(refund * s.tax / s.total) : 0;
   items.forEach(it => { const si = s.items[it.n], p = prod(it.pid); si.returned = (si.returned || 0) + it.qty;
     if (it.dev) { const d = p.devs.find(x => x.id === it.dev); d.status = it.restock ? 'in' : 'returned'; recount(p); } else if (it.restock) p.stock += it.qty;
     move(p, it.restock ? it.qty : 0, 'return', s.no, it.restock ? 'restocked' : 'not restocked (defective)'); });
-  const c = cust(s.customerId); if (method === 'Reduce customer balance') { if (!c) return toast('No customer on this invoice', 'err'); c.balance = r2((c.balance || 0) - refund); }
+  if (method === 'Reduce customer balance') c.balance = r2((c.balance || 0) - refund);
   db.returns.push({ id: uid(), no: nextNo('ret', S().retPrefix), saleId: s.id, saleNo: s.no, at: nowISO(), day: ymd(), items, refund, tax, method, reason: f.elements.reason.value, user: me.name });
   log('return', s.no + ' ' + money(refund)); save(); document.querySelectorAll('.ov').forEach(o => o.remove()); toast('Return processed: ' + money(refund)); if ($('#list')) drawSales();
 };
@@ -375,15 +465,29 @@ const prodFields = (p = {}) => [
   { k: 'name', l: 'Product name', v: p.name, req: 1, cls: 'full' }, { k: 'brand', l: 'Brand', t: 'select', v: p.brand, o: ['', ...db.brands] }, { k: 'category', l: 'Category', t: 'select', v: p.category, o: ['', ...db.categories] },
   { k: 'model', l: 'Model / Variant (e.g. 8GB/256GB Black)', v: p.model }, { k: 'sku', l: 'SKU (blank = auto)', v: p.sku }, { k: 'barcode', l: 'Barcode (blank = auto)', v: p.barcode },
   { k: 'unit', l: 'Sell and stock unit', t: 'select', v: p.unit || 'each', o: [['each', 'Each (whole items)'], ['kg', 'Kilogram (price and stock per kg)'], ['L', 'Litre (price and stock per L)']] },
-  { k: 'cost', l: 'Cost price (per selected unit)', t: 'number', v: p.cost ?? 0 }, { k: 'price', l: 'Selling price (per selected unit)', t: 'number', v: p.price ?? 0, req: 1 }, { k: 'wholesale', l: 'Wholesale price (per selected unit)', t: 'number', v: p.wholesale ?? 0 }, { k: 'minPrice', l: 'Minimum selling price', t: 'number', v: p.minPrice ?? 0 },
+  { k: 'cost', l: 'Default acquisition cost (per selected unit)', t: 'number', v: p.cost ?? 0, req: 1 }, { k: 'price', l: 'Selling price (per selected unit)', t: 'number', v: p.price ?? 0, req: 1 }, { k: 'wholesale', l: 'Wholesale price (per selected unit)', t: 'number', v: p.wholesale ?? 0 }, { k: 'minPrice', l: 'Minimum selling price', t: 'number', v: p.minPrice ?? 0 },
   ...(p.id ? [] : [{ k: 'stock', l: 'Opening stock (in selected unit)', t: 'number', v: 0 }]), { k: 'min', l: 'Low-stock level (selected unit)', t: 'number', v: p.min ?? S().lowStock }, { k: 'warranty', l: 'Warranty (months)', t: 'number', v: p.warranty ?? 0 },
   { k: 'tracked', l: 'Track by IMEI / serial number (phones, watches)', t: 'checkbox', v: p.tracked, cls: 'full' }, { k: 'notes', l: 'Notes', t: 'textarea', v: p.notes, cls: 'full' }];
-function saveProduct(p, v) {
+async function saveProduct(p, v) {
+  if (![v.cost, v.price, v.wholesale, v.minPrice].every(x => Number.isFinite(x) && x >= 0)) return 'Costs and selling prices must be valid non-negative amounts. Enter zero only when it is intentional.';
   if (!['each', 'kg', 'L'].includes(v.unit)) return 'Choose a valid stock unit';
   if (v.tracked && v.unit !== 'each') return 'IMEI/serial tracked products must use Each';
   if (p.id && (p.unit || 'each') !== v.unit && (stockOf(p) !== 0 || db.sales.some(s => s.items.some(i => i.pid === p.id)))) return 'This product has stock or sales history. Create a new product to use a different unit.';
+  if (p.id && !!p.tracked !== !!v.tracked && (stockOf(p) > 0 || db.sales.some(s => s.items.some(i => i.pid === p.id)) || db.purchases.some(x => x.lines?.some(i => i.pid === p.id)))) return 'This product has stock or transaction history. Do not change its serial-tracking type; create a new product instead.';
   if (v.unit === 'each' && (!Number.isInteger(num(v.min)) || (!p.id && !Number.isInteger(num(v.stock))))) return 'Each-unit stock quantities must be whole numbers';
-  if (v.price < v.cost && !confirm_warn) { }
+  if (p.id && Number(p.cost) !== Number(v.cost) && stockOf(p) > 0) {
+    let explanation;
+    if (p.tracked) {
+      const inStock = p.devs.filter(d => d.status === 'in'), byCost = new Map();
+      for (const d of inStock) { const key = costState(d.cost) === 'valid' || costState(d.cost) === 'zero' ? money(d.cost) : `Cost ${costState(d.cost)}`; byCost.set(key, (byCost.get(key) || 0) + 1); }
+      const costList = [...byCost].map(([cost, qty]) => `${qty} device(s): ${cost}`).join('\n') || 'No in-stock devices';
+      explanation = `${p.name}\nDefault product cost: ${money(p.cost)} → ${money(v.cost)}\nExisting inventory: ${inStock.length} device(s)\n${costList}\n\nThis changes the default for future entries only. Existing device acquisition costs, sales and inventory valuation stay unchanged. Use Inventory Cost Health to correct a verified device cost.`;
+    } else {
+      const currentValue = r2(stockOf(p) * num(p.cost)), newValue = r2(stockOf(p) * v.cost);
+      explanation = `${p.name}\nPrevious default cost: ${money(p.cost)}\nNew default cost: ${money(v.cost)}\nExisting inventory: ${stockOf(p)} ${measureUnit(p)}\nRecorded stock value: ${money(currentValue)} → ${money(newValue)}\n\nFor non-tracked stock, the existing weighted-average costing behaviour uses this product cost. Past sales keep their saved cost snapshots.`;
+    }
+    if (!(await confirmDlg(explanation, 'Update default cost'))) return false;
+  }
   const dup = db.products.find(x => x.id !== p.id && v.barcode && x.barcode === v.barcode); if (dup) return 'Barcode already used by ' + dup.name;
   const dupS = db.products.find(x => x.id !== p.id && v.sku && x.sku === v.sku); if (dupS) return 'SKU already used by ' + dupS.name;
   if (p.id && (p.price !== v.price || p.cost !== v.cost)) log('price change', `${p.name}: cost ${p.cost}→${v.cost}, price ${p.price}→${v.price}`);
@@ -394,7 +498,6 @@ function saveProduct(p, v) {
   if (isNew && !p.tracked && stock > 0) { p.stock = stock; move(p, stock, 'opening', '', 'Opening stock'); }
   save(); P.products();
 }
-const confirm_warn = true;
 A.newProd = () => { const p = {}; formModal('New product', prodFields(), v => saveProduct(p, v), 'Create', true); };
 A.editProd = id => { const p = prod(id); formModal('Edit product', prodFields(p), v => saveProduct(p, v), 'Save', true); };
 A.dupProd = id => { const p = prod(id), n = { ...p, name: p.name + ' (copy)', sku: '', barcode: '' }; delete n.id; n.devs = []; formModal('Duplicate product', prodFields(n).filter(f => f.k !== 'stock'), v => saveProduct({}, v), 'Create', true); };
@@ -445,23 +548,37 @@ A.pickProdCSV = () => pickFile('.csv', txt => {
   const rows = parseCSV(txt), h = rows.shift().map(x => x.trim().toLowerCase()), g = (r, k) => (r[h.indexOf(k)] || '').trim(); let ok = 0; const errs = [];
   rows.forEach((r, i) => { const name = g(r, 'name'); if (!name) return errs.push(`Row ${i + 2}: no name`);
     const bc = g(r, 'barcode'), sk = g(r, 'sku'); if ((bc && db.products.some(p => p.barcode === bc)) || (sk && db.products.some(p => p.sku === sk))) return errs.push(`Row ${i + 2}: duplicate barcode/SKU – skipped`);
+    const rawCost = g(r, 'cost'), rawPrice = g(r, 'price'), cost = Number(rawCost), price = Number(rawPrice), rawStock = g(r, 'stock'), stock = rawStock === '' ? 0 : Number(rawStock);
+    if (rawCost === '' || !Number.isFinite(cost) || cost < 0) return errs.push(`Row ${i + 2}: cost is missing, invalid or negative – skipped`);
+    if (rawPrice === '' || !Number.isFinite(price) || price < 0) return errs.push(`Row ${i + 2}: selling price is missing, invalid or negative – skipped`);
+    if (!Number.isFinite(stock) || stock < 0) return errs.push(`Row ${i + 2}: opening stock is invalid or negative – skipped`);
     const unit = g(r, 'unit') || 'each', tracked = ['1', 'true', 'yes'].includes(g(r, 'tracked').toLowerCase()); if (!['each', 'kg', 'L'].includes(unit) || (tracked && unit !== 'each')) return errs.push(`Row ${i + 2}: unsupported unit for product – skipped`);
-    const p = { id: uid(), name, sku: sk, barcode: bc, category: g(r, 'category'), brand: g(r, 'brand'), model: g(r, 'model'), cost: num(g(r, 'cost')), price: num(g(r, 'price')), min: g(r, 'min') === '' ? S().lowStock : num(g(r, 'min')), unit, tracked, devs: [], stock: 0, active: true, created: nowISO() };
+    if (unit === 'each' && !tracked && !Number.isInteger(stock)) return errs.push(`Row ${i + 2}: Each-unit opening stock must be a whole number – skipped`);
+    const p = { id: uid(), name, sku: sk, barcode: bc, category: g(r, 'category'), brand: g(r, 'brand'), model: g(r, 'model'), cost, price, min: g(r, 'min') === '' ? S().lowStock : num(g(r, 'min')), unit, tracked, devs: [], stock: 0, active: true, created: nowISO() };
     if (!p.sku) { db.counters.sku++; p.sku = 'SKU' + String(db.counters.sku).padStart(5, '0'); } if (!p.barcode) p.barcode = newBarcode();
     if (g(r, 'category') && !db.categories.includes(p.category)) db.categories.push(p.category); if (p.brand && !db.brands.includes(p.brand)) db.brands.push(p.brand);
-    if (!p.tracked && num(g(r, 'stock')) > 0) { p.stock = num(g(r, 'stock')); move(p, p.stock, 'opening', '', 'CSV import'); } db.products.push(p); ok++; });
+    if (!p.tracked && stock > 0) { p.stock = stock; move(p, p.stock, 'opening', '', 'CSV import'); } db.products.push(p); ok++; });
   save(); closeTop(); P.products(); modal('Import result', `<p><b>${ok}</b> imported, <b>${errs.length}</b> skipped.</p><pre style="white-space:pre-wrap">${esc(errs.join('\n'))}</pre>`);
 });
 
 /* ---- IMEI devices ---- */
 A.devices = id => {
+  if (!['owner', 'manager'].includes(me?.role)) return toast('Only managers and owners can view acquisition costs.', 'err');
   const p = prod(id), st = ['in', 'reserved', 'sold', 'returned', 'inspection', 'repair', 'supplier-returned', 'written-off'];
-  const ov = modal('Devices – ' + p.name, `<div class="filters"><input id="devsearch" placeholder="Search IMEI…" style="flex:1"></div>${tbl(['IMEI / Serial', 'IMEI 2', 'Status', 'Warranty to', 'Invoice'], p.devs.map(d => `<tr><td>${esc(d.imei)}</td><td>${esc(d.imei2 || '')}</td><td><select data-in="devst" data-n="${p.id}|${d.id}">${st.map(s => `<option ${s === d.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td><td>${esc(d.warrantyEnd || '')}</td><td>${esc(db.sales.find(s => s.id === d.saleId)?.no || '')}</td></tr>`), 'No devices yet')}
-<br><b>Add devices (one per line: IMEI or IMEI,IMEI2)</b><textarea id="newdevs" rows="4" style="width:100%" placeholder="356938035643809"></textarea><label class="f"><span>Unit cost for these devices (opening stock)</span><input id="devcost" type="number" value="${p.cost}"></label>`, `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="addDevs" data-id="${id}">Add devices</button>`, true);
+  const ov = modal('Devices – ' + p.name, `<div class="filters"><input data-in="devsearch" data-n="${p.id}" placeholder="Search IMEI…" style="flex:1"></div><div id="deviceList">${tbl(['IMEI / Serial', 'IMEI 2', 'Status', '>Acquisition cost', '>Master cost', '>Selling / result', 'Purchase ref', 'Sales ref', 'Corrections', 'Stock status'], p.devs.map(d => {
+    const cost = resolvedCost(p, d), sale = db.sales.find(s => (s.items || []).some(i => i.dev === d.id)), item = sale?.items.find(i => i.dev === d.id);
+    const lineNet = item ? Number(item.qty || 0) * Number(item.price || 0) - Number(item.disc || 0) : 0, beforeBill = sale ? sale.items.reduce((sum, x) => sum + Number(x.qty || 0) * Number(x.price || 0) - Number(x.disc || 0), 0) : 0;
+    const sell = item ? (lineNet - (beforeBill > 0 ? Number(sale.billDisc || 0) * lineNet / beforeBill : 0)) / Math.max(1, Number(item.qty || 1)) : Number(p.price), profit = cost.value === null ? null : r2(sell - cost.value);
+    return `<tr data-device-search="${esc(`${d.imei} ${d.imei2 || ''}`.toLowerCase())}"><td>${esc(d.imei)}</td><td>${esc(d.imei2 || '')}</td><td>${esc(d.status)}</td><td class="r">${cost.value === null ? `Missing / ${cost.state}` : money(cost.value)}</td><td class="r">${money(p.cost)}</td><td class="r">${money(sell)}${profit === null ? '' : `<br><small class="${profit < 0 ? 'b-bad' : 'mut'}">Expected ${profit < 0 ? 'loss' : 'profit'} ${money(Math.abs(profit))}</small>`}</td><td>${esc(d.purchase || 'Opening stock')}</td><td>${esc(sale?.no || '')}</td><td>${d.costHistory?.length || 0}</td><td><select data-in="devst" data-n="${p.id}|${d.id}">${st.map(x => `<option ${x === d.status ? 'selected' : ''}>${x}</option>`).join('')}</select></td></tr>`;
+  }), 'No devices yet')}</div>
+<br><b>Add devices (one per line: IMEI or IMEI,IMEI2)</b><textarea id="newdevs" rows="4" style="width:100%" placeholder="356938035643809"></textarea><label class="f"><span>Unit cost for these devices (opening stock)</span><input id="devcost" type="number" min="0" step="0.01" required value="${p.cost}"></label>`, `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="addDevs" data-id="${id}">Add devices</button>`, true);
+  ov.dataset.productId = p.id;
 };
+I.devsearch = (v, el) => { const ov = el.closest('.ov'), p = prod(el.dataset.n); if (!ov || !p) return; const q = v.toLowerCase(); ov.querySelectorAll('[data-device-search]').forEach(row => { row.hidden = !row.dataset.deviceSearch.includes(q); }); };
 I.devst = (v, el) => { const [pid, did] = el.dataset.n.split('|'), p = prod(pid), d = p.devs.find(x => x.id === did); if (d.voidPurchase) { el.value = d.status; return toast(`Device ${d.imei} was removed with voided purchase ${d.voidPurchase}`, 'err'); } log('device status', `${d.imei}: ${d.status}→${v}`); d.status = v; recount(p); move(p, 0, 'device-status', d.imei, v); save(); };
 A.addDevs = id => { const p = prod(id), r = parseDevices($('#newdevs').value); if (r.errors.length) return toast(r.errors.join('; '), 'err');
-  const cost = num($('#devcost').value); r.items.forEach(x => p.devs.push({ id: uid(), imei: x.imei, imei2: x.imei2, status: 'in', cost, at: nowISO() })); recount(p); if (r.items.length) move(p, r.items.length, 'opening', '', 'Devices added'); log('devices added', p.name + ' x' + r.items.length); save(); closeTop(); A.devices(id); drawProducts && $('#list') && drawProducts(); };
+  const raw = $('#devcost').value, cost = Number(raw); if (raw === '' || !Number.isFinite(cost) || cost < 0) return toast('Enter a valid non-negative unit cost. Use zero only when it is intentional.', 'err');
+  r.items.forEach(x => p.devs.push({ id: uid(), imei: x.imei, imei2: x.imei2, status: 'in', cost, at: nowISO() })); recount(p); if (r.items.length) move(p, r.items.length, 'opening', '', 'Devices added'); log('devices added', p.name + ' x' + r.items.length); save(); closeTop(); A.devices(id); drawProducts && $('#list') && drawProducts(); };
 
 /* ================= BARCODE LABELS ================= */
 let lq = {};
@@ -499,12 +616,13 @@ A.printLabels = () => {
 /* ================= INVENTORY ================= */
 let invf = { q: '', st: '' };
 P.inventory = () => {
-  view(`${hdr('Inventory', '<button class="btn" data-act="invCSV">Export CSV</button><button class="btn" data-act="stocktake">Stocktake</button>')}<div class="cards"><div class="card stat acc"><small>Stock value (cost)</small><b>${money(stockValue())}</b></div><div class="card stat"><small>Total units</small><b>${db.products.reduce((a, p) => a + stockOf(p), 0)}</b></div><div class="card stat"><small>Low stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) > 0 && stockOf(p) <= (p.min ?? S().lowStock)).length}</b></div><div class="card stat"><small>Out of stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) <= 0).length}</b></div></div>
+  const valuation = stockValueSummary();
+  view(`${hdr('Inventory', '<button class="btn" data-act="invCSV">Export CSV</button><button class="btn" data-act="stocktake">Stocktake</button>')}<div class="cards"><div class="card stat acc"><small>Stock value (recorded cost)</small><b>${money(valuation.value)}</b>${valuation.incomplete ? `<small class="b-bad">Incomplete: ${valuation.incomplete} cost record(s) need review</small>` : ''}</div><div class="card stat"><small>Total units</small><b>${db.products.reduce((a, p) => a + stockOf(p), 0)}</b></div><div class="card stat"><small>Low stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) > 0 && stockOf(p) <= (p.min ?? S().lowStock)).length}</b></div><div class="card stat"><small>Out of stock</small><b>${db.products.filter(p => p.active !== false && stockOf(p) <= 0).length}</b></div></div>
 <div class="filters"><input data-in="iq" placeholder="Search…" style="width:280px">${sel('ist', [['', 'All'], ['low', 'Low stock'], ['out', 'Out of stock']], invf.st)}</div><div id="list"></div><br><h3>Recent stock movements</h3>${tbl(['Date', 'Product', 'Type', '>Qty', 'Ref', 'User'], db.moves.slice(0, 40).map(m => `<tr><td>${dt(m.at)}</td><td>${esc(m.name)}</td><td>${m.type}</td><td class="r">${m.qty}</td><td>${esc(m.ref)} ${esc(m.note)}</td><td>${esc(m.user)}</td></tr>`))}`); drawInv();
 };
 function drawInv() { const q = invf.q.toLowerCase();
   const l = db.products.filter(p => p.active !== false && (!q || (p.name + p.sku + p.barcode).toLowerCase().includes(q)) && (invf.st === 'low' ? stockOf(p) > 0 && stockOf(p) <= (p.min ?? S().lowStock) : invf.st === 'out' ? stockOf(p) <= 0 : true));
-  $('#list').innerHTML = tbl(['Product', '>Stock', '>Min', '>Cost', '>Value', ''], l.slice(0, 300).map(p => `<tr><td>${esc(p.name)}</td><td class="r">${stockOf(p)} ${measureUnit(p)}</td><td class="r">${p.min ?? S().lowStock} ${measureUnit(p)}</td><td class="r">${money(p.cost)} / ${measureUnit(p)}</td><td class="r">${money(stockOf(p) * p.cost)}</td><td class="r">${p.tracked ? '<span class="mut sm">via IMEI</span>' : `<button class="btn btn-s" data-act="adjust" data-id="${p.id}">Adjust</button>`}</td></tr>`)); }
+  $('#list').innerHTML = tbl(['Product', '>Stock', '>Min', '>Default cost', '>Recorded value', ''], l.slice(0, 300).map(p => { const value = productStockValue(p); return `<tr><td>${esc(p.name)}</td><td class="r">${stockOf(p)} ${measureUnit(p)}</td><td class="r">${p.min ?? S().lowStock} ${measureUnit(p)}</td><td class="r">${money(p.cost)} / ${measureUnit(p)}</td><td class="r">${money(value.value)}${value.incomplete ? `<br><small class="b-bad">${value.incomplete} missing / invalid</small>` : ''}</td><td class="r">${p.tracked ? '<span class="mut sm">per device</span>' : `<button class="btn btn-s" data-act="adjust" data-id="${p.id}">Adjust</button>`}</td></tr>`; })); }
 I.iq = v => { invf.q = v; drawInv(); }; I.ist = v => { invf.st = v; drawInv(); };
 A.adjust = id => { const p = prod(id); formModal('Adjust stock – ' + p.name, [{ k: 'qty', l: 'Change (+ add / − remove)', t: 'number', v: 0 }, { k: 'type', l: 'Reason', t: 'select', o: ['Correction', 'Damaged', 'Lost', 'Found', 'Expired/Obsolete', 'Other'] }, { k: 'note', l: 'Note', cls: 'full' }], v => {
   if (!v.qty) return 'Enter a quantity'; if (p.stock + v.qty < 0) return 'Cannot go below zero'; p.stock += v.qty; move(p, v.qty, 'adjust:' + v.type, '', v.note); log('stock adjust', `${p.name} ${v.qty} (${v.type})`); save(); P.inventory(); }); };
@@ -513,4 +631,4 @@ A.stocktake = () => { const l = db.products.filter(p => p.active !== false && !p
 A.applyCount = (id, el) => { const f = el.closest('.ov').querySelector('form'); let n = 0;
   db.products.forEach(p => { const e = f.elements['c_' + p.id]; if (!e || e.value === '') return; const c = num(e.value), d = c - p.stock; if (d) { p.stock = c; move(p, d, 'stocktake', '', `counted ${c}`); n++; } });
   log('stocktake', n + ' differences'); save(); closeTop(); P.inventory(); toast(n + ' products adjusted'); };
-A.invCSV = () => download('inventory.csv', toCSV([['Product', 'SKU', 'Stock', 'Cost', 'Value'], ...db.products.map(p => [p.name, p.sku, stockOf(p), p.cost, r2(stockOf(p) * p.cost)])]));
+A.invCSV = () => download('inventory.csv', toCSV([['Product', 'SKU', 'Stock', 'Default cost', 'Recorded value', 'Incomplete cost records'], ...db.products.map(p => { const value = productStockValue(p); return [p.name, p.sku, stockOf(p), p.cost, value.value, value.incomplete]; })]));

@@ -1,6 +1,6 @@
 'use strict';
 /* APP SHELL: boot, first-run setup, login, navigation, global events */
-const NAV = [['dashboard', 'Dashboard', '📊', 'mgr'], ['pos', 'Point of Sale', '🛒', 'all'], ['sales', 'Sales & Returns', '🧾', 'all'], ['invoice', 'Invoice', '📄', 'mgr'], ['quotations', 'Quotations', '📝', 'mgr'], ['products', 'Products', '📦', 'mgr'], ['barcodes', 'Barcode Labels', '🏷️', 'mgr'], ['inventory', 'Inventory', '📋', 'mgr'], ['purchases', 'Purchases', '🚚', 'mgr'], ['suppliers', 'Suppliers', '🏭', 'mgr'], ['customers', 'Customers', '👥', 'all'], ['expenses', 'Expenses', '💸', 'mgr'], ['register', 'Cash Register', '💵', 'all'], ['reports', 'Reports', '📈', 'mgr'], ['taxes', 'VAT', '🧮', 'mgr'], ['users', 'Users', '🔐', 'owner'], ['attendance', 'Attendance', '🗓️', 'mgr'], ['payroll', 'Payroll', '💰', 'mgr'], ['settings', 'Settings & Backup', '⚙️', 'owner']];
+const NAV = [['dashboard', 'Dashboard', '📊', 'mgr'], ['pos', 'Point of Sale', '🛒', 'all'], ['sales', 'Sales & Returns', '🧾', 'all'], ['invoice', 'Invoice', '📄', 'mgr'], ['quotations', 'Quotations', '📝', 'mgr'], ['products', 'Products', '📦', 'mgr'], ['barcodes', 'Barcode Labels', '🏷️', 'mgr'], ['inventory', 'Inventory', '📋', 'mgr'], ['costHealth', 'Inventory Cost Health', '🩺', 'mgr'], ['purchases', 'Purchases', '🚚', 'mgr'], ['suppliers', 'Suppliers', '🏭', 'mgr'], ['customers', 'Customers', '👥', 'all'], ['expenses', 'Expenses', '💸', 'mgr'], ['register', 'Cash Register', '💵', 'all'], ['reports', 'Reports', '📈', 'mgr'], ['taxes', 'VAT', '🧮', 'mgr'], ['users', 'Users', '🔐', 'owner'], ['attendance', 'Attendance', '🗓️', 'mgr'], ['payroll', 'Payroll', '💰', 'mgr'], ['settings', 'Settings & Backup', '⚙️', 'owner']];
 let current = 'dashboard', failCount = 0, lockUntil = 0;
 let licenseInfo = null;
 async function readApiResponse(response, fallback) {
@@ -166,6 +166,9 @@ ${[['business', 'Business name', s.business], ['phone', 'Phone', s.phone], ['add
 <button class="btn btn-p btn-lg full" type="submit">Create & start</button></form></div></div>`;
   $('#sf').onsubmit = async e => { e.preventDefault(); const f = e.target.elements;
     if (f.pw.value !== f.pw2.value) return toast('Passwords do not match', 'err');
+    // Approval mode is the recommended starting point for a new shop. Existing
+    // databases inherit the conservative block default without changing history.
+    s.belowCostMode = 'approval';
     ['business', 'phone', 'address', 'currency'].forEach(k => s[k] = f[k].value.trim());
     const un = f.username.value.trim().toLowerCase();
     db.users.push({ id: uid(), name: f.name.value.trim(), username: un, role: 'owner', hash: await hashPw(un, f.pw.value), active: true });

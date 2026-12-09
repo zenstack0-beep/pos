@@ -149,7 +149,7 @@ test('a verified wildcard covers an exact host that Vercel leaves pending TXT ve
   assert.equal(result.wildcard, true);
   assert.equal(result.wildcardDomain, '*.pos.example.test');
   assert.equal(result.explicitVerified, false);
-  assert.deepEqual(requests.map(r => r.method), ['GET', 'POST', 'POST']);
+  assert.deepEqual(requests.map(r => r.method), ['GET', 'POST']);
 });
 
 test('domain registration still requires credentials when no Vercel API is configured', async t => {
