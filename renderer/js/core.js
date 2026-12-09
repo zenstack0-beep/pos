@@ -288,11 +288,11 @@ function barcodeSVG(text, h = 40, mod = 1.5) {
 /* ---------- printing (works in Electron and browsers) ---------- */
 function printHTML(body, css = '', title = 'Print', printOptions = {}) {
   if (window.posApi?.printHTML) {
-    window.posApi.printHTML({ body, css, title, ...printOptions }).then(result => {
+    return window.posApi.printHTML({ body, css, title, ...printOptions }).then(result => {
       if (result?.cancelled) return;
       toast(result?.mode === 'pdf' ? 'PDF saved successfully' : 'Print dialog opened');
-    }).catch(e => toast('Printing failed: ' + e.message, 'err'));
-    return;
+      return result;
+    }).catch(e => { toast('Printing failed: ' + e.message, 'err'); return { ok: false, error: e.message }; });
   }
   const f = document.createElement('iframe');
   f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
@@ -300,7 +300,22 @@ function printHTML(body, css = '', title = 'Print', printOptions = {}) {
   const d = f.contentWindow.document; d.open();
   d.write(`<html><head><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;margin:0;color:#000}${css}</style></head><body>${body}</body></html>`);
   d.close();
-  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 3000); }, 400);
+  return new Promise(resolve => {
+    let finished = false, cleanupTimer;
+    const finish = result => {
+      if (finished) return;
+      finished = true; clearTimeout(cleanupTimer);
+      setTimeout(() => f.remove(), 250);
+      resolve(result);
+    };
+    f.contentWindow.addEventListener('afterprint', () => finish({ ok: true, mode: 'print' }), { once: true });
+    setTimeout(() => {
+      try {
+        f.contentWindow.focus(); f.contentWindow.print(); toast('Print dialog opened');
+        cleanupTimer = setTimeout(() => finish({ ok: true, mode: 'print' }), 3000);
+      } catch (e) { toast('Printing failed: ' + e.message, 'err'); finish({ ok: false, error: e.message }); }
+    }, 400);
+  });
 }
 
 /* ---------- UI helpers ---------- */
@@ -355,8 +370,60 @@ const tbl = (heads, rows, empty = 'No records found') => rows.length
 const hdr = (t, right = '') => `<div class="hdr"><h1>${t}</h1><span class="sp"></span>${right}</div>`;
 const sel = (name, opts, val, attrs = '') => `<select ${attrs} data-in="${name}">${opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${v == val ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`;
 const methods = () => S().payMethods.split(',').map(s => s.trim()).filter(Boolean);
-function toCSV(rows) { return rows.map(r => r.map(c => { c = c == null ? '' : String(c); return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(',')).join('\r\n'); }
-function download(name, text, mime = 'text/csv') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + text], { type: mime })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
+function csvCell(value) { const cell = value == null ? '' : String(value); return /[",\r\n]/.test(cell) ? '"' + cell.replace(/"/g, '""') + '"' : cell; }
+function csvRow(row) { return row.map(csvCell).join(','); }
+function toCSV(rows) { return rows.map(csvRow).join('\r\n'); }
+async function* csvRows(header, records, map = value => value, include = () => true, reverse = false) {
+  yield header;
+  let emitted = 0;
+  for (let i = 0; i < records.length; i++) {
+    const record = records[reverse ? records.length - i - 1 : i];
+    if (include(record)) yield map(record);
+    if (++emitted % 250 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+}
+function downloadParts(name, parts, mime = 'text/csv') {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(parts, { type: mime })); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function download(name, text, mime = 'text/csv') { downloadParts(name, ['\ufeff', String(text)], mime); }
+async function downloadCSV(name, rowSource, button = null) {
+  if (button?.disabled) return;
+  const label = button?.textContent || '', setBusy = value => {
+    if (!button) return;
+    button.disabled = value; button.setAttribute('aria-busy', value ? 'true' : 'false');
+    if (!value) button.textContent = label;
+  };
+  setBusy(true);
+  try {
+    if (button) button.textContent = 'Preparing CSV…';
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const rows = typeof rowSource === 'function' ? await rowSource() : rowSource;
+    const asyncRows = rows?.[Symbol.asyncIterator]?.();
+    const syncRows = asyncRows ? null : rows?.[Symbol.iterator]?.();
+    const iterator = asyncRows || syncRows;
+    if (!iterator) throw new Error('No report rows are available');
+    const parts = ['\ufeff'], batchSize = 250;
+    let done = false, exported = 0;
+    while (!done) {
+      const batch = [];
+      while (batch.length < batchSize) {
+        const next = await iterator.next();
+        if (next.done) { done = true; break; }
+        batch.push(csvRow(next.value));
+      }
+      if (batch.length) {
+        parts.push(batch.join('\r\n') + (done ? '' : '\r\n'));
+        exported += batch.length;
+      }
+      if (button) button.textContent = `Preparing CSV… ${exported.toLocaleString()} rows`;
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    downloadParts(name, parts, 'text/csv;charset=utf-8');
+    toast('CSV downloaded');
+  } catch (error) { toast('CSV export failed: ' + (error?.message || error), 'err'); }
+  finally { setBusy(false); }
+}
 function parseCSV(t) {
   const rows = []; let row = [], c = '', q = false; t = t.replace(/^\ufeff/, '');
   for (let i = 0; i < t.length; i++) { const ch = t[i];

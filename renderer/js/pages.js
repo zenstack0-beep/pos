@@ -28,7 +28,6 @@ P.dashboard = async () => {
   view(`${hdr('Dashboard', `<span class="mut">${new Date().toDateString()}</span>`)}
 <div class="filters"><label class="mut">From <input type="date" data-in="dashFrom" value="${esc(df.from)}"></label><label class="mut">To <input type="date" data-in="dashTo" value="${esc(df.to)}"></label><button class="btn" data-act="dashToday">Today</button><button class="btn" data-act="dashMonth">This month</button></div>
 ${period.incompleteCosts ? `<div class="card" role="alert" style="border-color:var(--bad);margin-bottom:12px"><b>Profit is incomplete:</b> ${period.incompleteCosts} sale or restocked-return cost record(s) in this period are missing or invalid. Review <button class="btn btn-s" data-act="nav" data-id="costHealth">Inventory Cost Health</button>.</div>` : ''}
-${period.lossSales.length ? `<div class="card" style="margin-bottom:12px"><b>Loss-making transactions in this period</b>${tbl(['Invoice', 'Date', 'Items', '>Cost loss after discounts', ''], period.lossSales.map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}</div>` : ''}
 <div class="cards">
 <div class="card stat acc"><small>Today's Sales</small><b>${money(td.netSales)}</b></div>
 <div class="card stat"><small>Transactions Today</small><b>${td.count}</b></div>
@@ -42,7 +41,8 @@ ${period.lossSales.length ? `<div class="card" style="margin-bottom:12px"><b>Los
 <div class="card stat"><small>Stock Value (recorded cost)</small><b>${money(stockValue())}</b>${stockValueSummary().incomplete ? `<small class="b-bad">${stockValueSummary().incomplete} incomplete cost(s)</small>` : ''}</div>
 <div class="card stat"><small>Customers Owe Us</small><b>${money(recv)}</b></div>
 <div class="card stat"><small>We Owe Suppliers</small><b>${money(pay)}</b></div></div>
-<div class="card"><b>Daily net profit</b>${dayKeys.length ? tbl(['Date', 'Net sales', 'Gross profit', 'Expenses', '>Net profit'], dayKeys.map(d => { const s = stats(d, d); return `<tr><td>${d}</td><td class="r">${money(s.netSales)}</td><td class="r">${money(s.gp)}</td><td class="r">${money(s.exp)}</td><td class="r" style="color:${s.net < 0 ? 'var(--bad)' : 'var(--ok)'}"><b>${money(s.net)}</b></td></tr>`; })) : '<div class="empty">No sales, returns or expenses in this date range</div>'}</div><br>
+<div class="card"><b>Daily net profit</b>${dayKeys.length ? tbl(['Date', 'Net sales', 'Gross profit', 'Expenses', '>Net profit'], dayKeys.map(d => { const s = stats(d, d); return `<tr><td>${d}</td><td class="r">${money(s.netSales)}</td><td class="r">${money(s.gp)}</td><td class="r">${money(s.exp)}</td><td class="r" style="color:${s.net < 0 ? 'var(--bad)' : 'var(--ok)'}"><b>${money(s.net)}</b></td></tr>`; })) : '<div class="empty">No sales, returns or expenses in this date range</div>'}</div>
+${period.lossSales.length ? `<div class="card" style="margin:12px 0"><b>Loss-making transactions in this period</b>${period.lossSales.length > 100 ? `<p class="mut sm">Showing 100 of ${period.lossSales.length} transactions. Use Reports → Sales list for the full period.</p>` : ''}${tbl(['Invoice', 'Date', 'Items', '>Cost loss after discounts', ''], period.lossSales.slice(0, 100).map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}</div>` : ''}<br>
 <div class="grid2">
 <div class="card"><b>Sales – last 7 days</b><div class="bars">${days.map(d => `<div class="bar" style="height:${Math.max(d[1] / mx * 100, 2)}%"><span>${d[1] ? Math.round(d[1]) : ''}</span></div>`).join('')}</div><div style="display:flex;gap:10px">${days.map(d => `<div class="bl">${d[0]}</div>`).join('')}</div></div>
 <div class="card"><b>Best sellers (30 days)</b>${top.length ? top.map(([n, q]) => `<div class="tot"><span>${esc(n)}</span><b>${q}</b></div>`).join('') : '<div class="empty">No sales yet</div>'}</div>
@@ -428,7 +428,10 @@ A.doReturn = (id, el) => {
   db.returns.push({ id: uid(), no: nextNo('ret', S().retPrefix), saleId: s.id, saleNo: s.no, at: nowISO(), day: ymd(), items, refund, tax, method, reason: f.elements.reason.value, user: me.name });
   log('return', s.no + ' ' + money(refund)); save(); document.querySelectorAll('.ov').forEach(o => o.remove()); toast('Return processed: ' + money(refund)); if ($('#list')) drawSales();
 };
-A.salesCSV = () => download('sales.csv', toCSV([['Invoice', 'Date', 'Customer', 'Cashier', 'Total', 'Paid', 'Status'], ...salesFiltered().map(s => [s.no, s.at, cust(s.customerId)?.name || 'Walk-in', s.user, s.total, s.paid, s.status])]));
+A.salesCSV = (id, el) => {
+  const q = sf.q.toLowerCase(), header = ['Invoice', 'Date', 'Customer', 'Cashier', 'Total', 'Paid', 'Status'];
+  return downloadCSV('sales.csv', () => csvRows(header, db.sales, s => [s.no, s.at, cust(s.customerId)?.name || 'Walk-in', s.user, s.total, s.paid, s.status], s => s.day >= sf.from && s.day <= sf.to && (me.role !== 'cashier' || s.user === me.name) && (!q || (s.no + (cust(s.customerId)?.name || '') + s.items.map(i => i.name + i.imei).join()).toLowerCase().includes(q)), true), el);
+};
 
 /* ================= PRODUCTS ================= */
 let pf = { q: '', cat: '', st: '' }, picked = new Set();
@@ -539,7 +542,7 @@ A.delList = async id => {
   if (field && used) db.products.forEach(p => { if (p[field] === value) p[field] = ''; });
   db[k].splice(index, 1); log('list remove', `${k}: ${value}`); save(); closeTop(); A.manageLists();
 };
-A.expProd = () => download('products.csv', toCSV([['name', 'sku', 'barcode', 'category', 'brand', 'model', 'cost', 'price', 'stock', 'min', 'tracked', 'unit'], ...db.products.map(p => [p.name, p.sku, p.barcode, p.category, p.brand, p.model, p.cost, p.price, stockOf(p), p.min, p.tracked ? 1 : 0, p.unit || 'each'])]));
+A.expProd = (id, el) => downloadCSV('products.csv', () => csvRows(['name', 'sku', 'barcode', 'category', 'brand', 'model', 'cost', 'price', 'stock', 'min', 'tracked', 'unit'], db.products, p => [p.name, p.sku, p.barcode, p.category, p.brand, p.model, p.cost, p.price, stockOf(p), p.min, p.tracked ? 1 : 0, p.unit || 'each']), el);
 A.impProd = () => {
   modal('Import products (CSV)', `<p>Columns: <code>name,sku,barcode,category,brand,model,cost,price,stock,min,tracked,unit</code>. Unit can be each, kg, or L. Existing barcodes/SKUs are skipped, nothing is overwritten.</p>`, `<button class="btn" data-act="tplProd">Download template</button><button class="btn btn-p" data-act="pickProdCSV">Choose CSV file</button>`);
 };
@@ -631,4 +634,4 @@ A.stocktake = () => { const l = db.products.filter(p => p.active !== false && !p
 A.applyCount = (id, el) => { const f = el.closest('.ov').querySelector('form'); let n = 0;
   db.products.forEach(p => { const e = f.elements['c_' + p.id]; if (!e || e.value === '') return; const c = num(e.value), d = c - p.stock; if (d) { p.stock = c; move(p, d, 'stocktake', '', `counted ${c}`); n++; } });
   log('stocktake', n + ' differences'); save(); closeTop(); P.inventory(); toast(n + ' products adjusted'); };
-A.invCSV = () => download('inventory.csv', toCSV([['Product', 'SKU', 'Stock', 'Default cost', 'Recorded value', 'Incomplete cost records'], ...db.products.map(p => { const value = productStockValue(p); return [p.name, p.sku, stockOf(p), p.cost, value.value, value.incomplete]; })]));
+A.invCSV = (id, el) => downloadCSV('inventory.csv', () => csvRows(['Product', 'SKU', 'Stock', 'Default cost', 'Recorded value', 'Incomplete cost records'], db.products, p => { const value = productStockValue(p); return [p.name, p.sku, stockOf(p), p.cost, value.value, value.incomplete]; }), el);
