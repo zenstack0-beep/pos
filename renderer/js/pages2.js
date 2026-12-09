@@ -31,15 +31,42 @@ P.purchases = () => {
 };
 A.newPur = () => { pnew = { supplier: '', invoice: '', freight: 0, discount: 0, paid: '', method: 'Cash', lines: [], purchaseUnit: '' }; P.purchases(); };
 function purTotal() { return r2(pnew.lines.reduce((a, l) => a + l.qty * l.cost, 0) + num(pnew.freight) - num(pnew.discount)); }
+function purchaseCostPreview() {
+  const allocations = POS_COSTING.allocateLandedCosts(pnew.lines, pnew.freight, pnew.discount);
+  if (allocations.length !== pnew.lines.length) return { rows: [], abnormal: [], error: 'Freight and discounts cannot produce a negative or invalid landed cost.' };
+  const projected = new Map(), rows = [], abnormal = [], zeroCostRows = []; let error = '';
+  pnew.lines.forEach((line, index) => {
+    if (error) return;
+    const product = prod(line.pid), state = projected.get(line.pid) || { quantity: stockOf(product), average: Number(averageCostOf(product)) || 0, value: product.tracked ? (product.devs || []).filter(d => d.status === 'in').reduce((sum, d) => sum + Number(d.cost || 0), 0) : Number(averageCostOf(product) || 0) * Number(product.stock || 0) };
+    if (state.quantity > 0 && product.tracked && (product.devs || []).filter(d => d.status === 'in').some(d => !POS_COSTING.validAmount(d.cost))) { error = `${product.name}: verify each in-stock serial acquisition cost before receiving more devices.`; return; }
+    if (state.quantity > 0 && !product.tracked && !POS_COSTING.validAmount(averageCostOf(product))) { error = `${product.name}: verify its current moving average before receiving more stock.`; return; }
+    const priorAverage = state.average, landed = allocations[index].landedUnitCost;
+    const nextAverage = product.tracked
+      ? POS_COSTING.unitCost((state.value + allocations[index].landedTotal) / Math.max(1, state.quantity + line.qty))
+      : POS_COSTING.movingAverage({ quantity: state.quantity, averageCost: priorAverage, receivedValue: allocations[index].landedTotal, receivedQuantity: line.qty });
+    const unusual = !product.tracked && state.quantity > 0 && POS_COSTING.abnormalVariance(priorAverage, landed, 30);
+    if (landed === 0) zeroCostRows.push({ product, line, lineIndex: index });
+    if (unusual) abnormal.push({ product, before: priorAverage, landed, after: nextAverage, lineIndex: index });
+    rows.push({ product, line, allocation: allocations[index], before: priorAverage, after: nextAverage, unusual });
+    state.quantity += line.qty; state.value = Number.isFinite(nextAverage) ? POS_COSTING.money(state.value + allocations[index].landedTotal) : state.value; state.average = Number.isFinite(nextAverage) ? nextAverage : priorAverage; projected.set(line.pid, state);
+  });
+  return { allocations, rows, abnormal, zeroCostRows, error };
+}
 function drawPurchaseForm() {
   view(`${hdr('New purchase', '<button class="btn" data-act="cancelPur">Cancel</button>')}<div class="card"><div class="fg" style="grid-template-columns:repeat(4,1fr)">
 <label class="f"><span>Supplier *</span><select data-in="psup"><option value="">Select…</option>${db.suppliers.filter(s => s.active !== false).map(s => `<option value="${s.id}" ${pnew.supplier === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
 <label class="f"><span>Supplier invoice no.</span><input data-in="pinv" value="${esc(pnew.invoice)}"></label><label class="f"><span>Freight / landed cost</span><input type="number" data-in="pfr" value="${pnew.freight || ''}"></label><label class="f"><span>Discount</span><input type="number" data-in="pdis" value="${pnew.discount || ''}"></label></div></div><br>
 <div class="card"><b>Add item</b><div class="fg" style="grid-template-columns:2fr 1fr 1fr 1fr auto;margin-top:8px"><select id="np" data-in="purProduct" data-commit="change"><option value="">Select product…</option>${db.products.filter(p => p.active !== false).map(p => `<option value="${p.id}">${esc(p.name)} (${esc(measureSymbol(measureUnit(p)))}) ${esc(p.model || '')} ${p.tracked ? '(IMEI)' : ''}</option>`).join('')}</select><input id="nq" type="number" step="any" placeholder="Quantity" disabled><select id="purUnit" data-in="purUnit" data-commit="change" disabled><option value="">Measure</option></select><input id="nc" type="number" step="any" placeholder="Cost per unit" disabled><button class="btn btn-p" data-act="addPurLine">Add</button><textarea id="nd" rows="3" class="full" style="grid-column:1/-1" placeholder="For IMEI products: one IMEI per line (IMEI or IMEI,IMEI2). Quantity = number of lines."></textarea></div></div><br>
-<div id="plines"></div><div class="card" style="margin-top:14px"><div class="fg" style="grid-template-columns:repeat(3,1fr)"><label class="f"><span>Paid now</span><input type="number" data-in="ppaid" value="${pnew.paid}" placeholder="0 = on credit"></label><label class="f"><span>Method</span><select data-in="pmeth">${methods().map(m => `<option ${m === pnew.method ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label><div><div class="mut sm">Total</div><b style="font-size:22px" id="ptot"></b></div></div><br><button class="btn btn-p btn-lg" data-act="savePur">Receive stock & save purchase</button></div>`); drawPurLines();
+<div id="plines"></div><div id="purCostPreview" class="card" style="margin-top:14px"></div><div class="card" style="margin-top:14px"><div class="fg" style="grid-template-columns:repeat(3,1fr)"><label class="f"><span>Paid now</span><input type="number" data-in="ppaid" value="${pnew.paid}" placeholder="0 = on credit"></label><label class="f"><span>Method</span><select data-in="pmeth">${methods().map(m => `<option ${m === pnew.method ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label><div><div class="mut sm">Total</div><b style="font-size:22px" id="ptot"></b></div></div><br><button class="btn btn-p btn-lg" data-act="savePur">Receive stock & save purchase</button></div>`); drawPurLines();
 }
-function drawPurLines() { $('#plines').innerHTML = tbl(['Product', '>Qty', '>Cost / unit', '>Line', ''], pnew.lines.map((l, n) => { const unit = l.enteredUnit || measureUnit(prod(l.pid)); return `<tr><td>${esc(prod(l.pid).name)}${l.devs ? `<br><small class="mut">${esc(l.devs.map(d => d.imei).join(', '))}</small>` : ''}</td><td class="r">${formatMeasureQty(l.enteredQty ?? l.qty)} ${esc(measureSymbol(unit))}</td><td class="r">${money(l.enteredCost ?? l.cost)} / ${esc(measureSymbol(unit))}</td><td class="r">${money(l.qty * l.cost)}</td><td class="r"><button class="btn btn-s btn-d" data-act="rmPurLine" data-id="${n}">✕</button></td></tr>`; }), 'No items added'); $('#ptot').textContent = money(purTotal()); }
-I.psup = v => pnew.supplier = v; I.pinv = v => pnew.invoice = v; I.pfr = v => { pnew.freight = num(v); $('#ptot').textContent = money(purTotal()); }; I.pdis = v => { pnew.discount = num(v); $('#ptot').textContent = money(purTotal()); }; I.ppaid = v => pnew.paid = v; I.pmeth = v => pnew.method = v;
+function drawPurLines() {
+  const preview = purchaseCostPreview();
+  $('#plines').innerHTML = tbl(['Product', '>Qty', '>Entered cost / unit', '>Landed value', ''], pnew.lines.map((l, n) => { const unit = l.enteredUnit || measureUnit(prod(l.pid)), row = preview.rows[n]; return `<tr><td>${esc(prod(l.pid).name)}${l.devs ? `<br><small class="mut">${esc(l.devs.map(d => d.imei).join(', '))}</small>` : ''}<br><small class="mut">${prod(l.pid).tracked ? 'Specific identification' : `Average ${money(row?.before)} → ${money(row?.after)} / ${esc(measureSymbol(measureUnit(prod(l.pid))))}`}</small></td><td class="r">${formatMeasureQty(l.enteredQty ?? l.qty)} ${esc(measureSymbol(unit))}</td><td class="r">${money(l.enteredCost ?? l.cost)} / ${esc(measureSymbol(unit))}${row?.unusual ? '<br><small class="b-warn">Unusual variance</small>' : ''}</td><td class="r">${money(row?.allocation?.landedTotal ?? l.qty * l.cost)}<br><small class="mut">${money(row?.allocation?.landedUnitCost ?? l.cost)} / base unit</small></td><td class="r"><button class="btn btn-s btn-d" data-act="rmPurLine" data-id="${n}">✕</button></td></tr>`; }), 'No items added');
+  const box = $('#purCostPreview');
+  if (box) box.innerHTML = preview.error ? `<p class="b-bad">${esc(preview.error)}</p>` : preview.abnormal.length || preview.zeroCostRows.length ? `<div class="card" role="alert" style="border-color:var(--warn)"><b>Purchase cost review required</b>${preview.abnormal.length ? `<p class="mut sm">A received unit cost differs by 30% or more from its current moving average. Review the supplier invoice and freight allocation; variance alone does not mean it is wrong.</p>${preview.abnormal.map(x => `<div>${esc(x.product.name)}: current ${money(x.before)} → landed ${money(x.landed)} / ${esc(measureSymbol(measureUnit(x.product)))}; projected average ${money(x.after)}</div>`).join('')}` : ''}${preview.zeroCostRows.length ? `<p class="mut sm">${preview.zeroCostRows.length} line(s) have a zero landed cost. Zero is valid only when intentional; verify the invoice or gift/credit documentation.</p>${preview.zeroCostRows.map(x => `<div>${esc(x.product.name)} · line ${x.lineIndex + 1}: Rs. 0.00 / ${esc(measureSymbol(measureUnit(x.product)))}</div>`).join('')}` : ''}<label class="f"><span>Manager / owner review reason *</span><textarea data-in="purCostReason" maxlength="300" placeholder="Reference the invoice or explain the verified cost">${esc(pnew.costReason || '')}</textarea></label></div>` : '<p class="mut sm">Average cost preview includes allocated freight and purchase discounts. Serial-tracked stock keeps each unit cost separately.</p>';
+  $('#ptot').textContent = money(purTotal());
+}
+I.psup = v => pnew.supplier = v; I.pinv = v => pnew.invoice = v; I.pfr = v => { pnew.freight = num(v); drawPurLines(); }; I.pdis = v => { pnew.discount = num(v); drawPurLines(); }; I.ppaid = v => pnew.paid = v; I.pmeth = v => pnew.method = v; I.purCostReason = v => pnew.costReason = v;
 I.purProduct = id => { const p = prod(id), unitSelect = $('#purUnit'), qty = $('#nq'), cost = $('#nc'); if (!unitSelect || !qty || !cost) return; pnew.purchaseUnit = p ? measureUnit(p) : ''; unitSelect.innerHTML = p ? measureOptions(p.unit).map(([value, label]) => `<option value="${esc(value)}" ${value === pnew.purchaseUnit ? 'selected' : ''}>${esc(label)}</option>`).join('') : '<option value="">Select a product first</option>'; unitSelect.disabled = !p; qty.disabled = cost.disabled = !p; qty.placeholder = p ? `Qty (${measureSymbol(measureUnit(p))})` : 'Quantity'; cost.placeholder = p ? `Cost / ${measureSymbol(measureUnit(p))}` : 'Cost per unit'; };
 I.purUnit = value => { pnew.purchaseUnit = value; const p = prod($('#np')?.value); if (p) $('#nc').placeholder = `Cost / ${measureSymbol(value)}`; };
 A.cancelPur = () => { pnew = null; P.purchases(); };
@@ -59,21 +86,24 @@ A.savePur = () => {
   if (!pnew.supplier) return toast('Select a supplier', 'err'); if (!pnew.lines.length) return toast('Add items', 'err');
   if (![num(pnew.freight), num(pnew.discount)].every(Number.isFinite) || num(pnew.freight) < 0 || num(pnew.discount) < 0) return toast('Freight and purchase discount must be valid non-negative amounts.', 'err');
   const total = purTotal(), paid = pnew.paid === '' ? 0 : num(pnew.paid); if (total < 0 || paid < 0 || paid > total) return toast('Purchase total must be non-negative and paid amount cannot exceed it.', 'err');
-  const extra = r2(num(pnew.freight) - num(pnew.discount)), base = pnew.lines.reduce((a, l) => a + l.qty * l.cost, 0);
-  const landedCost = l => r2(l.cost + (base > 0 ? extra * (l.qty * l.cost / base) / l.qty : extra / (pnew.lines.length * l.qty)));
-  if (pnew.lines.some(l => !Number.isFinite(l.cost) || l.cost < 0 || !Number.isFinite(l.qty) || l.qty <= 0 || landedCost(l) < -0.005)) return toast('A landed acquisition cost is invalid or negative. Check purchase discount and freight allocation.', 'err');
+  const preview = purchaseCostPreview();
+  if (preview.error || preview.allocations.length !== pnew.lines.length) return toast(preview.error || 'A landed acquisition cost is invalid.', 'err');
+  if ((preview.abnormal.length || preview.zeroCostRows.length) && (!['owner', 'manager'].includes(me?.role) || !String(pnew.costReason || '').trim())) return toast('A manager or owner must review unusual or zero purchase costs and enter an invoice-based reason.', 'err');
+  if (preview.rows.some(row => !POS_COSTING.validAmount(row.allocation.landedUnitCost))) return toast('A landed acquisition cost is invalid or negative. Check purchase discount and freight allocation.', 'err');
   for (const p of new Set(pnew.lines.map(l => prod(l.pid)))) if (stockOf(p) > 0) {
     if (p.tracked) { const inStock = p.devs.filter(d => d.status === 'in'); if (inStock.some(d => !['valid', 'zero'].includes(costState(d.cost)))) return toast(`${p.name}: verify each in-stock device cost before receiving more stock.`, 'err'); }
-    else if (!['valid', 'zero'].includes(costState(p.cost))) return toast(`${p.name}: verify the current weighted-average cost before receiving more stock.`, 'err');
+    else if (!['valid', 'zero'].includes(costState(averageCostOf(p)))) return toast(`${p.name}: verify the current moving-average cost before receiving more stock.`, 'err');
   }
   const no = nextNo('pur', S().purPrefix);
-  pnew.lines.forEach(l => { const p = prod(l.pid), landed = landedCost(l), cur = stockOf(p);   // weighted average cost incl. landed cost
-    const currentUnitCost = cur ? (p.tracked ? p.devs.filter(d => d.status === 'in').reduce((sum, d) => sum + Number(d.cost), 0) / cur : Number(p.cost)) : 0;
-    p.cost = r2((cur * currentUnitCost + l.qty * landed) / (cur + l.qty)); p.lastCost = landed; p.lastPurchase = nowISO();
-    if (l.devs) { l.devs.forEach(d => p.devs.push({ id: uid(), imei: d.imei, imei2: d.imei2, status: 'in', cost: landed, at: nowISO(), purchase: no })); recount(p); } else p.stock = POS_MEASUREMENTS.round(p.stock + l.qty);
-    move(p, l.qty, 'purchase', no); });
+  const receivedAt = nowISO();
+  pnew.lines.forEach((l, index) => { const p = prod(l.pid), allocation = preview.allocations[index], cur = stockOf(p), before = averageCostOf(p);
+    p.defaultCost ??= p.cost; p.lastPurchaseCost = allocation.landedUnitCost; p.lastCost = allocation.landedUnitCost; p.lastPurchase = receivedAt;
+    if (l.devs) { l.devs.forEach(d => p.devs.push({ id: uid(), imei: d.imei, imei2: d.imei2, status: 'in', cost: allocation.landedUnitCost, at: receivedAt, purchase: no, ...(allocation.landedUnitCost === 0 ? { costVerification: { kind: 'zero-cost-confirmation', value: 0, at: receivedAt, user: me.name, reason: pnew.costReason.trim() } } : {}) })); recount(p); }
+    else { p.averageCost = POS_COSTING.movingAverage({ quantity: cur, averageCost: Number(before) || 0, receivedValue: allocation.landedTotal, receivedQuantity: l.qty }); p.cost = p.averageCost; p.stock = POS_MEASUREMENTS.round(p.stock + l.qty); delete p.costVerification; if (p.averageCost === 0 && allocation.landedUnitCost === 0) p.costVerification = { kind: 'zero-cost-confirmation', value: 0, at: receivedAt, user: me.name, reason: pnew.costReason.trim() }; }
+    const row = preview.rows[index]; l.averageCostBefore = before ?? null; l.averageCostAfter = averageCostOf(p); l.stockBefore = cur; l.stockAfter = stockOf(p); l.landedTotal = allocation.landedTotal; l.landedCost = allocation.landedUnitCost;
+    move(p, l.qty, 'purchase', no, '', { unitCost: allocation.landedUnitCost }); });
   const s = sup(pnew.supplier); s.balance = r2((s.balance || 0) + total - paid);
-  db.purchases.push({ id: uid(), no, at: nowISO(), day: ymd(), supplier: pnew.supplier, invoice: pnew.invoice, freight: num(pnew.freight), discount: num(pnew.discount), total, paid, method: pnew.method, user: me.name, lines: pnew.lines.map(l => ({ pid: l.pid, name: prod(l.pid).name, unit: measureUnit(prod(l.pid)), qty: l.qty, cost: l.cost, landedCost: landedCost(l), enteredQty: l.enteredQty ?? l.qty, enteredUnit: l.enteredUnit || measureUnit(prod(l.pid)), enteredCost: l.enteredCost ?? l.cost, imeis: (l.devs || []).map(d => d.imei) })) });
+  db.purchases.push({ id: uid(), no, at: receivedAt, day: ymd(), supplier: pnew.supplier, invoice: pnew.invoice, freight: num(pnew.freight), discount: num(pnew.discount), total, paid, method: pnew.method, user: me.name, ...(preview.abnormal.length || preview.zeroCostRows.length ? { costReview: { at: receivedAt, user: me.name, userId: me.id || '', role: me.role, reason: pnew.costReason.trim(), varianceCount: preview.abnormal.length, zeroCount: preview.zeroCostRows.length } } : {}), lines: pnew.lines.map((l, index) => ({ pid: l.pid, name: prod(l.pid).name, unit: measureUnit(prod(l.pid)), qty: l.qty, cost: l.cost, landedCost: preview.allocations[index].landedUnitCost, landedTotal: preview.allocations[index].landedTotal, averageCostBefore: l.averageCostBefore, averageCostAfter: l.averageCostAfter, stockBefore: l.stockBefore, stockAfter: l.stockAfter, costMethod: prod(l.pid).tracked ? 'specific-identification' : 'moving-weighted-average', enteredQty: l.enteredQty ?? l.qty, enteredUnit: l.enteredUnit || measureUnit(prod(l.pid)), enteredCost: l.enteredCost ?? l.cost, imeis: (l.devs || []).map(d => d.imei) })) });
   if (paid > 0) db.payments.push({ id: uid(), type: 'supplier', party: pnew.supplier, amount: paid, method: pnew.method, note: no, at: nowISO(), day: ymd(), user: me.name });
   log('purchase', no + ' ' + money(total)); save(); pnew = null; toast('Stock received: ' + no); P.purchases();
 };
@@ -90,7 +120,7 @@ A.voidPur = async id => {
   if (!Array.isArray(purchase.lines) || !purchase.lines.length) return toast('Cannot void: purchase items are missing', 'err');
   if (!(await confirmDlg(`Void purchase ${purchase.no}? Its remaining stock will be removed and its supplier balance reversed. Any amount already paid will remain as supplier credit. This cannot be undone.`))) return;
 
-  const stockByProduct = new Map(), devicesToVoid = [];
+  const stockByProduct = new Map(), valueByProduct = new Map(), devicesToVoid = [];
   for (const line of purchase.lines || []) {
     const product = prod(line.pid), qty = num(line.qty);
     if (!product || !Number.isFinite(qty) || qty <= 0) return toast(`Cannot verify stock for ${line.name || 'a purchase item'}`, 'err');
@@ -106,15 +136,24 @@ A.voidPur = async id => {
     } else {
       if (product.tracked) return toast(`Cannot verify serialized stock for ${line.name}`, 'err');
       stockByProduct.set(product.id, (stockByProduct.get(product.id) || 0) + qty);
+      const unitCost = Number(line.landedCost ?? line.cost), totalValue = Number(line.landedTotal ?? (unitCost * qty));
+      if (!POS_COSTING.validAmount(unitCost) || !Number.isFinite(totalValue) || totalValue < 0) return toast(`Cannot verify the saved landed cost for ${line.name}`, 'err');
+      valueByProduct.set(product.id, (valueByProduct.get(product.id) || 0) + totalValue);
     }
   }
   for (const [pid, qty] of stockByProduct) {
     const product = prod(pid);
     if (num(product.stock) + 1e-9 < qty) return toast(`Cannot void: only ${formatMeasureQty(num(product.stock))} ${measureSymbol(measureUnit(product))} of ${product.name} remain in stock`, 'err');
+    const reversed = POS_COSTING.reverseReceipt({ quantity: num(product.stock), averageCost: Number(averageCostOf(product)), removedQuantity: qty, removedValue: valueByProduct.get(pid) || 0, emptyCost: defaultCostOf(product) || 0 });
+    if (!reversed) return toast(`Cannot void safely: the remaining inventory value for ${product.name} would be negative or its average cost is incomplete. Review its cost history first.`, 'err');
   }
 
   for (const [pid, qty] of stockByProduct) {
-    const product = prod(pid); product.stock = POS_MEASUREMENTS.round(num(product.stock) - qty); move(product, -qty, 'purchase-void', purchase.no, 'Purchase void');
+    const product = prod(pid), reversed = POS_COSTING.reverseReceipt({ quantity: num(product.stock), averageCost: Number(averageCostOf(product)), removedQuantity: qty, removedValue: valueByProduct.get(pid) || 0, emptyCost: defaultCostOf(product) || 0 });
+    product.stock = POS_MEASUREMENTS.round(reversed.quantity); product.averageCost = reversed.averageCost; product.cost = reversed.averageCost; delete product.costVerification;
+    move(product, -qty, 'purchase-void', purchase.no, 'Purchase void', { unitCost: qty ? (valueByProduct.get(pid) || 0) / qty : 0 });
+    const latestLine = db.purchases.filter(row => row.id !== purchase.id && row.status !== 'void' && !row.void).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).flatMap(row => (row.lines || []).filter(line => line.pid === pid).map(line => line.landedCost ?? line.cost))[0];
+    product.lastPurchaseCost = latestLine == null ? null : Number(latestLine); product.lastCost = product.lastPurchaseCost;
   }
   for (const { product, device, imei } of devicesToVoid) {
     device.status = 'written-off'; device.voidPurchase = purchase.no; device.voidAt = nowISO(); device.voidBy = me.name; recount(product); move(product, -1, 'purchase-void', purchase.no, `Serialized device ${imei} removed`);
@@ -219,61 +258,142 @@ A.closeShift = () => { const sh = db.shifts.find(s => !s.closeAt); formModal('Cl
 let rf = { type: 'pl', from: monthStart(), to: ymd(), page: 0 };
 const REPORT_PAGE_SIZE = 250, REPORT_PRINT_LIMIT = 2000;
 const RT = [['pl', 'Profit & Loss'], ['sales', 'Sales list'], ['daily', 'Daily sales'], ['products', 'Product-wise sales & profit'], ['cats', 'Category-wise'], ['brands', 'Brand-wise'], ['cashiers', 'Cashier-wise'], ['customers', 'Customer-wise'], ['methods', 'Payment methods'], ['returns', 'Returns'], ['stock', 'Stock valuation'], ['low', 'Low / out of stock'], ['dead', 'Slow-moving / dead stock (60 days)'], ['imei', 'IMEI inventory'], ['suppliers', 'Supplier balances'], ['receivables', 'Customer balances'], ['expenses', 'Expenses by category'], ['audit', 'Audit log']];
-function reportData() {
-  const { type: t, from, to } = rf, sales = db.sales.filter(s => s.status === 'done' && s.day >= from && s.day <= to), M = true;
-  const agg = (keyFn) => { const m = {}; sales.forEach(s => s.items.forEach(i => { const unit = measureSymbol(i.unit || prod(i.pid)?.unit || 'each'), k = `${keyFn(i, s) || '-'} (${unit})`; const x = m[k] = m[k] || { q: 0, rev: 0, cost: 0 }; x.q += i.qty; x.rev += i.qty * i.price - i.disc; x.cost += i.qty * i.cost; })); return Object.entries(m).map(([k, x]) => [k, x.q, r2(x.rev), r2(x.cost), r2(x.rev - x.cost)]).sort((a, b) => b[2] - a[2]); };
-  const aggCols = n => [{ h: n }, { h: 'Qty' }, { h: 'Revenue', m: M }, { h: 'Cost', m: M }, { h: 'Profit', m: M }];
+const reportYield = () => new Promise(resolve => setTimeout(resolve, 0));
+async function eachReportChunk(rows, visit, chunkSize = 250) {
+  for (let i = 0; i < rows.length; i++) { visit(rows[i], i); if ((i + 1) % chunkSize === 0) await reportYield(); }
+}
+async function mapReportChunks(rows, visit, chunkSize = 250) {
+  const result = [];
+  await eachReportChunk(rows, (row, index) => result.push(visit(row, index)), chunkSize);
+  return result;
+}
+async function filterReportChunks(rows, include, chunkSize = 250) {
+  const result = [];
+  await eachReportChunk(rows, (row, index) => { if (include(row, index)) result.push(row); }, chunkSize);
+  return result;
+}
+async function reportStats(from, to) {
+  const inR = day => day >= from && day <= to;
+  let net = 0, gross = 0, disc = 0, tax = 0, cogs = 0, count = 0, incompleteCosts = 0, returnsNet = 0, returnsCost = 0, returnCount = 0, inventoryLoss = 0, incompleteAdjustmentCosts = 0;
+  const methods = {}, lossSales = [];
+  await eachReportChunk(db.sales, sale => {
+    if (sale.status !== 'done' || !inR(sale.day)) return;
+    count++; gross += Number(sale.itemsGross || 0); disc += Number(sale.lineDisc || 0) + Number(sale.billDisc || 0); tax += Number(sale.tax || 0); net += Number(sale.total || 0) - Number(sale.tax || 0);
+    const impacts = POS_COSTING.saleCostImpact(sale.items || [], sale.billDisc);
+    impacts.forEach(line => { if (line.cogs === null) incompleteCosts++; else cogs += line.cogs; });
+    for (const payment of sale.pays || []) methods[payment.method] = (methods[payment.method] || 0) + Number(payment.amount || 0);
+    const loss = impacts.reduce((sum, line) => sum + (line.loss || 0), 0);
+    if (loss > 0.005) lossSales.push({ ...sale, costLoss: r2(loss) });
+  });
+  await eachReportChunk(db.returns, ret => {
+    if (!inR(ret.day)) return;
+    returnCount++; returnsNet += Number(ret.refund || 0) - Number(ret.tax || 0);
+    for (const item of ret.items || []) if (item.restock) {
+      const state = costState(item.cost);
+      if (state === 'missing' || state === 'invalid' || state === 'negative') incompleteCosts++;
+      else returnsCost += Number(item.cost) * Number(item.qty || 0);
+    }
+  });
+  await eachReportChunk(db.moves, move => {
+    if (!inR(String(move.at || '').slice(0, 10)) || !(String(move.type || '').startsWith('adjust:') || move.type === 'stocktake') || Number(move.qty) >= 0) return;
+    const state = costState(move.unitCost);
+    if (state === 'missing' || state === 'invalid' || state === 'negative') incompleteAdjustmentCosts++;
+    else inventoryLoss += POS_COSTING.money(Math.abs(Number(move.qty)) * Number(move.unitCost));
+  });
+  let expenses = 0;
+  await eachReportChunk(db.expenses, item => { if (!item.void && inR(item.date)) expenses += Number(item.amount || 0); });
+  const netSales = r2(net - returnsNet), netCogs = r2(cogs - returnsCost), grossProfit = r2(netSales - netCogs);
+  return { count, gross: r2(gross), disc: r2(disc), tax: r2(tax), returns: r2(returnsNet), rCount: returnCount, netSales, cogs: netCogs, gp: grossProfit, inventoryLoss: r2(inventoryLoss), exp: r2(expenses), net: r2(grossProfit - inventoryLoss - expenses), meth: methods, incompleteCosts, incompleteAdjustmentCosts, lossSales };
+}
+async function reportData() {
+  const { type: t, from, to } = rf, sales = [];
+  await eachReportChunk(db.sales, sale => { if (sale.status === 'done' && sale.day >= from && sale.day <= to) sales.push(sale); });
+  const M = true;
+  const agg = async keyFn => {
+    const groups = new Map();
+    await eachReportChunk(sales, sale => {
+      const impacts = POS_COSTING.saleCostImpact(sale.items || [], sale.billDisc);
+      (sale.items || []).forEach((item, index) => {
+        const unit = measureSymbol(item.unit || prod(item.pid)?.unit || 'each'), key = `${keyFn(item, sale) || '-'} (${unit})`, row = groups.get(key) || { q: 0, rev: 0, cost: 0, incomplete: 0 };
+        row.q += Number(item.qty || 0); row.rev += impacts[index]?.net ?? 0;
+        if (impacts[index]?.cogs === null || impacts[index]?.cogs === undefined) row.incomplete++;
+        else row.cost += impacts[index].cogs;
+        groups.set(key, row);
+      });
+    });
+    await eachReportChunk(db.returns, ret => {
+      if (ret.day < from || ret.day > to) return;
+      const amountTotal = (ret.items || []).reduce((sum, item) => sum + Number(item.amount || 0), 0), tax = Number(ret.tax || 0);
+      for (const item of ret.items || []) {
+        const unit = measureSymbol(item.unit || prod(item.pid)?.unit || 'each'), key = `${keyFn(item, ret) || '-'} (${unit})`, row = groups.get(key) || { q: 0, rev: 0, cost: 0, incomplete: 0 };
+        row.q -= Number(item.qty || 0); row.rev -= Math.max(0, Number(item.amount || 0) - (amountTotal > 0 ? tax * Number(item.amount || 0) / amountTotal : 0));
+        if (item.restock) {
+          if (!POS_COSTING.validAmount(item.cost)) row.incomplete++;
+          else row.cost -= Number(item.cost) * Number(item.qty || 0);
+        }
+        groups.set(key, row);
+      }
+    });
+    return [...groups.entries()].map(([key, row]) => [key, row.q, r2(row.rev), row.incomplete ? null : r2(row.cost), row.incomplete ? null : r2(row.rev - row.cost), row.incomplete]).sort((a, b) => b[2] - a[2]);
+  };
+  const aggCols = n => [{ h: n }, { h: 'Qty' }, { h: 'Net revenue', m: M }, { h: 'Cost', m: M }, { h: 'Profit', m: M }, { h: 'Incomplete cost records' }];
   switch (t) {
-    case 'pl': { const s = stats(from, to); return { summary: s, cols: [{ h: 'Item' }, { h: 'Amount', m: M }], rows: [['Gross sales (before discount)', s.gross], ['Less: discounts', -s.disc], ['Less: returns & refunds (excluding tax)', -s.returns], ['Net sales tax collected (excluded from profit)', s.tax], ['NET SALES (excl. tax)', s.netSales], ['Cost of goods sold (recorded cost basis)', -s.cogs], ['GROSS PROFIT', s.gp], ['Operating expenses', -s.exp], ['NET OPERATING RESULT', s.net]], note: `COGS uses the cost saved on each completed sale; restocked returns reverse their saved cost. Tax is excluded from profit. ${s.incompleteCosts ? `Profit is incomplete: ${s.incompleteCosts} cost record(s) are missing or invalid. ` : ''}${s.lossSales.length ? `Loss-making invoices: ${s.lossSales.map(x => x.no).join(', ')}.` : ''}` }; }
-    case 'sales': return { cols: [{ h: 'Invoice' }, { h: 'Date' }, { h: 'Customer' }, { h: 'Cashier' }, { h: 'Total', m: M }], rows: sales.map(s => [s.no, s.day, cust(s.customerId)?.name || 'Walk-in', s.user, s.total]) };
-    case 'daily': { const m = {}; sales.forEach(s => { m[s.day] = m[s.day] || [0, 0]; m[s.day][0]++; m[s.day][1] += s.total; }); return { cols: [{ h: 'Date' }, { h: 'Invoices' }, { h: 'Sales', m: M }], rows: Object.entries(m).sort().map(([d, v]) => [d, v[0], r2(v[1])]) }; }
-    case 'products': return { cols: aggCols('Product'), rows: agg(i => i.name) };
-    case 'cats': return { cols: aggCols('Category'), rows: agg(i => prod(i.pid)?.category) };
-    case 'brands': return { cols: aggCols('Brand'), rows: agg(i => prod(i.pid)?.brand) };
-    case 'cashiers': { const m = {}; sales.forEach(s => { m[s.user] = (m[s.user] || 0) + s.total; }); return { cols: [{ h: 'Cashier' }, { h: 'Sales', m: M }], rows: Object.entries(m).map(([k, v]) => [k, r2(v)]) }; }
-    case 'customers': { const m = {}; sales.forEach(s => { const k = cust(s.customerId)?.name || 'Walk-in'; m[k] = (m[k] || 0) + s.total; }); return { cols: [{ h: 'Customer' }, { h: 'Sales', m: M }], rows: Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, r2(v)]) }; }
-    case 'methods': return { cols: [{ h: 'Method' }, { h: 'Received', m: M }], rows: Object.entries(stats(from, to).meth).map(([k, v]) => [k, r2(v)]) };
-    case 'returns': return { cols: [{ h: 'No' }, { h: 'Date' }, { h: 'Invoice' }, { h: 'Reason' }, { h: 'Refund', m: M }], rows: db.returns.filter(r => r.day >= from && r.day <= to).map(r => [r.no, r.day, r.saleNo, r.reason, r.refund]) };
-    case 'stock': return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Unit' }, { h: 'Default cost per unit', m: M }, { h: 'Recorded value', m: M }, { h: 'Incomplete cost records' }], rows: db.products.filter(p => p.active !== false).map(p => { const value = productStockValue(p); return [p.name, stockOf(p), measureSymbol(measureUnit(p)), p.cost, value.value, value.incomplete]; }) };
-    case 'low': return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Minimum' }, { h: 'Unit' }], rows: db.products.filter(p => p.active !== false && stockOf(p) <= (p.min ?? S().lowStock)).map(p => [p.name, stockOf(p), p.min ?? S().lowStock, measureSymbol(measureUnit(p))]) };
-    case 'dead': { const cut = ymd(new Date(Date.now() - 60 * 864e5)), sold = new Set(); db.sales.filter(s => s.day >= cut && s.status === 'done').forEach(s => s.items.forEach(i => sold.add(i.pid))); return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Unit' }, { h: 'Recorded value', m: M }, { h: 'Incomplete cost records' }], rows: db.products.filter(p => p.active !== false && stockOf(p) > 0 && !sold.has(p.id)).map(p => { const value = productStockValue(p); return [p.name, stockOf(p), measureSymbol(measureUnit(p)), value.value, value.incomplete]; }) }; }
-    case 'imei': return { cols: [{ h: 'Product' }, { h: 'IMEI' }, { h: 'IMEI 2' }, { h: 'Status' }, { h: 'Warranty to' }], rows: db.products.flatMap(p => p.devs.map(d => [p.name, d.imei, d.imei2 || '', d.status, d.warrantyEnd || ''])) };
-    case 'suppliers': return { cols: [{ h: 'Supplier' }, { h: 'Balance owed', m: M }], rows: db.suppliers.map(s => [s.name, s.balance || 0]) };
-    case 'receivables': return { cols: [{ h: 'Customer' }, { h: 'Phone' }, { h: 'Balance', m: M }], rows: db.customers.filter(c => c.balance).map(c => [c.name, c.phone, c.balance]) };
-    case 'expenses': { const m = {}; db.expenses.filter(e => !e.void && e.date >= from && e.date <= to).forEach(e => m[e.cat] = (m[e.cat] || 0) + e.amount); return { cols: [{ h: 'Category' }, { h: 'Total', m: M }], rows: Object.entries(m).map(([k, v]) => [k, r2(v)]) }; }
-    case 'audit': return { cols: [{ h: 'Time' }, { h: 'User' }, { h: 'Action' }, { h: 'Detail' }], rows: db.audit.slice(0, 500).map(a => [dt(a.at), a.user, a.action, a.detail]) };
+    case 'pl': { const s = await reportStats(from, to); return { summary: s, cols: [{ h: 'Item' }, { h: 'Amount', m: M }], rows: [['Gross sales (before discount)', s.gross], ['Less: discounts', -s.disc], ['Less: returns & refunds (excluding tax)', -s.returns], ['Net sales tax collected (excluded from profit)', s.tax], ['NET SALES (excl. tax)', s.netSales], ['Cost of goods sold (recorded cost basis)', -s.cogs], ['GROSS PROFIT', s.gp], ['Inventory adjustments / write-offs', -s.inventoryLoss], ['Operating expenses', -s.exp], ['NET OPERATING RESULT', s.net]], note: `COGS uses the cost saved on each completed sale; restocked returns reverse their saved cost. Stock adjustment losses are expensed at their saved unit cost. Tax is excluded from profit. ${s.incompleteCosts ? `Profit is incomplete: ${s.incompleteCosts} sales/return cost record(s) are missing or invalid. ` : ''}${s.incompleteAdjustmentCosts ? `${s.incompleteAdjustmentCosts} stock adjustment loss cost(s) need review. ` : ''}${s.lossSales.length ? `Loss-making invoices: ${s.lossSales.map(x => x.no).join(', ')}.` : ''}` }; }
+    case 'sales': return { cols: [{ h: 'Invoice' }, { h: 'Date' }, { h: 'Customer' }, { h: 'Cashier' }, { h: 'Total', m: M }], rows: await mapReportChunks(sales, s => [s.no, s.day, cust(s.customerId)?.name || 'Walk-in', s.user, s.total]) };
+    case 'daily': { const m = {}; await eachReportChunk(sales, s => { m[s.day] = m[s.day] || [0, 0]; m[s.day][0]++; m[s.day][1] += s.total; }); return { cols: [{ h: 'Date' }, { h: 'Invoices' }, { h: 'Sales', m: M }], rows: Object.entries(m).sort().map(([d, v]) => [d, v[0], r2(v[1])]) }; }
+    case 'products': return { cols: aggCols('Product'), rows: await agg(i => i.name) };
+    case 'cats': return { cols: aggCols('Category'), rows: await agg(i => prod(i.pid)?.category) };
+    case 'brands': return { cols: aggCols('Brand'), rows: await agg(i => prod(i.pid)?.brand) };
+    case 'cashiers': { const m = {}; await eachReportChunk(sales, s => { m[s.user] = (m[s.user] || 0) + s.total; }); return { cols: [{ h: 'Cashier' }, { h: 'Sales', m: M }], rows: Object.entries(m).map(([k, v]) => [k, r2(v)]) }; }
+    case 'customers': { const m = {}; await eachReportChunk(sales, s => { const k = cust(s.customerId)?.name || 'Walk-in'; m[k] = (m[k] || 0) + s.total; }); return { cols: [{ h: 'Customer' }, { h: 'Sales', m: M }], rows: Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, r2(v)]) }; }
+    case 'methods': { const s = await reportStats(from, to); return { cols: [{ h: 'Method' }, { h: 'Received', m: M }], rows: Object.entries(s.meth).map(([k, v]) => [k, r2(v)]) }; }
+    case 'returns': return { cols: [{ h: 'No' }, { h: 'Date' }, { h: 'Invoice' }, { h: 'Reason' }, { h: 'Refund', m: M }], rows: await mapReportChunks(await filterReportChunks(db.returns, r => r.day >= from && r.day <= to), r => [r.no, r.day, r.saleNo, r.reason, r.refund]) };
+    case 'stock': return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Unit' }, { h: 'Average cost per unit', m: M }, { h: 'Last purchase cost', m: M }, { h: 'Recorded value', m: M }, { h: 'Incomplete cost records' }], rows: await mapReportChunks(await filterReportChunks(db.products, p => p.active !== false), p => { const value = productStockValue(p); return [p.name, stockOf(p), measureSymbol(measureUnit(p)), p.tracked ? 'Per device' : averageCostOf(p), p.lastPurchaseCost, value.value, value.incomplete]; }) };
+    case 'low': return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Minimum' }, { h: 'Unit' }], rows: await mapReportChunks(await filterReportChunks(db.products, p => p.active !== false && stockOf(p) <= (p.min ?? S().lowStock)), p => [p.name, stockOf(p), p.min ?? S().lowStock, measureSymbol(measureUnit(p))]) };
+    case 'dead': { const cut = ymd(new Date(Date.now() - 60 * 864e5)), sold = new Set(); await eachReportChunk(db.sales, s => { if (s.day >= cut && s.status === 'done') for (const i of s.items || []) sold.add(i.pid); }); const products = await filterReportChunks(db.products, p => p.active !== false && stockOf(p) > 0 && !sold.has(p.id)); return { cols: [{ h: 'Product' }, { h: 'Stock' }, { h: 'Unit' }, { h: 'Recorded value', m: M }, { h: 'Incomplete cost records' }], rows: await mapReportChunks(products, p => { const value = productStockValue(p); return [p.name, stockOf(p), measureSymbol(measureUnit(p)), value.value, value.incomplete]; }) }; }
+    case 'imei': { const rows = []; await eachReportChunk(db.products, p => { for (const device of p.devs || []) rows.push([p.name, device.imei, device.imei2 || '', device.status, device.warrantyEnd || '']); }); return { cols: [{ h: 'Product' }, { h: 'IMEI' }, { h: 'IMEI 2' }, { h: 'Status' }, { h: 'Warranty to' }], rows }; }
+    case 'suppliers': return { cols: [{ h: 'Supplier' }, { h: 'Balance owed', m: M }], rows: await mapReportChunks(db.suppliers, s => [s.name, s.balance || 0]) };
+    case 'receivables': return { cols: [{ h: 'Customer' }, { h: 'Phone' }, { h: 'Balance', m: M }], rows: await mapReportChunks(await filterReportChunks(db.customers, c => c.balance), c => [c.name, c.phone, c.balance]) };
+    case 'expenses': { const m = {}; await eachReportChunk(db.expenses, e => { if (!e.void && e.date >= from && e.date <= to) m[e.cat] = (m[e.cat] || 0) + e.amount; }); return { cols: [{ h: 'Category' }, { h: 'Total', m: M }], rows: Object.entries(m).map(([k, v]) => [k, r2(v)]) }; }
+    case 'audit': return { cols: [{ h: 'Time' }, { h: 'User' }, { h: 'Action' }, { h: 'Detail' }], rows: await mapReportChunks(db.audit.slice(0, 500), a => [dt(a.at), a.user, a.action, a.detail]) };
   }
 }
-let reportCacheKey = '', reportCache = null;
+let reportCacheKey = '', reportCache = null, reportDrawToken = 0;
 function currentReportData() {
   const key = `${rf.type}\u0000${rf.from}\u0000${rf.to}`;
   if (!reportCache || reportCacheKey !== key) { reportCache = reportData(); reportCacheKey = key; }
   return reportCache;
 }
-P.reports = () => { reportCache = null; view(`${hdr('Reports', '<button class="btn" data-act="repCSV">Export CSV</button><button class="btn btn-p" data-act="repPrint">🖨 Print / PDF</button>')}<div class="filters">${sel('rtype', RT, rf.type)}<label class="mut">From <input type="date" data-in="rfrom" value="${rf.from}"></label><label class="mut">To <input type="date" data-in="rto" value="${rf.to}"></label><button class="btn" data-act="repToday">Today</button><button class="btn" data-act="repMonth">This month</button></div><div id="list"></div>`); drawRep(); };
-const repTable = (limit = REPORT_PRINT_LIMIT) => {
-  const r = currentReportData(), rows = r.rows.slice(0, limit), more = r.rows.length > rows.length ? `<p class="mut">Showing the first ${rows.length.toLocaleString()} of ${r.rows.length.toLocaleString()} rows. Export CSV for the complete report.</p>` : '';
-  return { r, html: (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + more + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) };
+P.reports = () => { reportCache = null; view(`${hdr('Reports', '<button class="btn" data-act="repCSV">Export CSV</button><button class="btn btn-p" data-act="repPrint">🖨 Print / PDF</button>')}<div class="filters">${sel('rtype', RT, rf.type)}<label class="mut">From <input type="date" data-in="rfrom" value="${rf.from}"></label><label class="mut">To <input type="date" data-in="rto" value="${rf.to}"></label><button class="btn" data-act="repToday">Today</button><button class="btn" data-act="repMonth">This month</button></div><div id="list"><div class="empty">Preparing report…</div></div>`); drawRep(); };
+const repTable = async (limit = REPORT_PRINT_LIMIT) => {
+  const r = await currentReportData(), rows = r.rows.slice(0, limit), more = r.rows.length > rows.length ? `<p class="mut">Showing the first ${rows.length.toLocaleString()} of ${r.rows.length.toLocaleString()} rows. Export CSV for the complete report.</p>` : '';
+  return { r, html: (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + more + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? (v == null ? 'Incomplete' : money(v)) : esc(v)}</td>`).join('')}</tr>`)) };
 };
-function drawRep() {
-  const r = currentReportData(), summary = r.summary || null, pages = Math.max(1, Math.ceil(r.rows.length / REPORT_PAGE_SIZE));
+async function drawRep() {
+  const list = $('#list'); if (!list) return;
+  const token = ++reportDrawToken; list.innerHTML = '<div class="empty">Preparing report…</div>';
+  let r;
+  try { r = await currentReportData(); }
+  catch (error) { if (token === reportDrawToken && $('#list')) list.innerHTML = `<div class="empty b-bad">Report could not be prepared: ${esc(error?.message || error)}</div>`; return; }
+  if (token !== reportDrawToken || !list.isConnected) return;
+  const summary = r.summary || null, pages = Math.max(1, Math.ceil(r.rows.length / REPORT_PAGE_SIZE));
   rf.page = Math.min(Math.max(0, Number(rf.page) || 0), pages - 1);
   const start = rf.page * REPORT_PAGE_SIZE, visibleRows = r.rows.slice(start, start + REPORT_PAGE_SIZE);
   const pager = r.rows.length > REPORT_PAGE_SIZE ? `<div class="filters" aria-label="Report pages"><span class="mut">Rows ${start + 1}–${Math.min(start + REPORT_PAGE_SIZE, r.rows.length)} of ${r.rows.length}</span><span class="sp"></span><button class="btn btn-s" data-act="repPage" data-id="-1" ${rf.page === 0 ? 'disabled' : ''}>Previous</button><span class="mut">Page ${rf.page + 1} of ${pages}</span><button class="btn btn-s" data-act="repPage" data-id="1" ${rf.page >= pages - 1 ? 'disabled' : ''}>Next</button></div>` : '';
   const lossRows = summary?.lossSales.slice(0, 100) || [], lossMore = summary?.lossSales.length > lossRows.length ? `<p class="mut sm">Showing 100 of ${summary.lossSales.length} loss-making invoices. Use the Sales list report for more.</p>` : '';
-  $('#list').innerHTML = (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + pager + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), visibleRows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? money(v) : esc(v)}</td>`).join('')}</tr>`)) + pager + (summary?.lossSales.length ? `<h3>Loss-making transactions</h3>${lossMore}${tbl(['Invoice', 'Date', 'Products', '>Cost loss after discounts', ''], lossRows.map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}` : '');
+  list.innerHTML = (r.note ? `<p class="mut">${esc(r.note)}</p>` : '') + pager + tbl(r.cols.map((c, i) => (c.m || typeof r.rows[0]?.[i] === 'number' && i ? '>' : '') + c.h), visibleRows.map(row => `<tr>${row.map((v, i) => `<td class="${r.cols[i].m ? 'r' : ''}">${r.cols[i].m ? (v == null ? 'Incomplete' : money(v)) : esc(v)}</td>`).join('')}</tr>`)) + pager + (summary?.lossSales.length ? `<h3>Loss-making transactions</h3>${lossMore}${tbl(['Invoice', 'Date', 'Products', '>Cost loss after discounts', ''], lossRows.map(s => `<tr><td>${esc(s.no)}</td><td>${esc(s.day)}</td><td>${esc(s.items.map(i => i.name).join(', '))}</td><td class="r b-bad">${money(s.costLoss)}</td><td><button class="btn btn-s" data-act="viewSale" data-id="${s.id}">View</button></td></tr>`))}` : '');
 }
 I.rtype = v => { rf.type = v; rf.page = 0; drawRep(); }; I.rfrom = v => { rf.from = v; rf.page = 0; drawRep(); }; I.rto = v => { rf.to = v; rf.page = 0; drawRep(); };
 A.repPage = direction => { rf.page = Math.max(0, (Number(rf.page) || 0) + Number(direction)); drawRep(); };
 A.repToday = () => { rf.from = rf.to = ymd(); rf.page = 0; P.reports(); }; A.repMonth = () => { rf.from = monthStart(); rf.to = ymd(); rf.page = 0; P.reports(); };
-A.repCSV = (id, el) => downloadCSV(`report_${rf.type}_${rf.from}_${rf.to}.csv`, () => { const r = currentReportData(); return csvRows(r.cols.map(c => c.h), r.rows); }, el);
+A.repCSV = (id, el) => downloadCSV(`report_${rf.type}_${rf.from}_${rf.to}.csv`, async () => { const r = await currentReportData(); return csvRows(r.cols.map(c => c.h), r.rows); }, el);
 A.repPrint = async (id, el) => {
   if (el?.disabled) return;
   const label = el?.textContent || '';
   if (el) { el.disabled = true; el.textContent = 'Preparing report…'; }
   try {
     await new Promise(resolve => setTimeout(resolve, 20));
-    const report = repTable();
+    const report = await repTable();
     if (el) el.textContent = 'Opening print dialog…';
     await printHTML(`<h2>${esc(S().business)} – ${RT.find(x => x[0] === rf.type)[1]}</h2><p>${rf.from} to ${rf.to}</p>${report.html}`, 'table{width:100%;border-collapse:collapse;font-size:12px}td,th{border-bottom:1px solid #ccc;padding:4px;text-align:left}.r{text-align:right}th.r{text-align:right}', 'Report');
   } catch (error) { toast('Report print failed: ' + (error?.message || error), 'err'); }
@@ -303,52 +423,127 @@ async function persistVerifiedCostCorrection(beforeSnapshot) {
   localStorage.setItem(LS_KEY, serialized);
 }
 function costHealthRows() {
-  const rows = [];
+  const rows = [], purchaseByNo = new Map(), latestPurchaseByProduct = new Map(), salesById = new Map(), salesByNo = new Map(), devicesByProduct = new Map();
+  const activePurchases = (db.purchases || []).filter(row => row.status !== 'void' && !row.void).slice().sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+  for (const purchase of activePurchases) {
+    purchaseByNo.set(purchase.no, purchase);
+    for (const line of purchase.lines || []) latestPurchaseByProduct.set(line.pid, { row: purchase, line });
+  }
+  for (const sale of db.sales || []) { salesById.set(sale.id, sale); salesByNo.set(sale.no, sale); }
+  for (const product of db.products || []) devicesByProduct.set(product.id, new Map((product.devs || []).map(device => [device.id, device])));
   for (const p of db.products) {
-    const master = costState(p.cost), stock = productStockValue(p);
-    if (master !== 'valid' && master !== 'zero') rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Product default (${stockOf(p)} ${measureSymbol(measureUnit(p))} on hand)`, cost: p.cost, master: p.cost, status: `Default cost ${master}`, ref: '', action: 'editProd' });
-    if (!p.tracked && (master === 'valid' || master === 'zero') && costState(p.price) === 'valid' && Number(p.price) + 0.005 < Number(p.cost)) rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Current sale price · ${stockOf(p)} ${measureSymbol(measureUnit(p))} stock`, cost: p.cost, master: p.cost, status: 'Selling price below acquisition cost · risk', ref: '', action: 'editPrice' });
+    const master = costState(defaultCostOf(p)), average = costState(averageCostOf(p)), stock = productStockValue(p);
+    if (master !== 'valid' && master !== 'zero') rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Default for new stock`, cost: defaultCostOf(p), master: defaultCostOf(p), status: `Default cost ${master}`, ref: '', action: 'editProd' });
+    if (!p.tracked && stockOf(p) > 0 && average !== 'valid' && average !== 'zero') rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Moving average · ${stockOf(p)} ${measureSymbol(measureUnit(p))} on hand`, cost: averageCostOf(p), master: defaultCostOf(p), status: `Average inventory cost ${average}`, ref: '', action: 'average-cost' });
+    if (!p.tracked && stockOf(p) > 0 && average === 'zero' && Number(p.costVerification?.value) !== 0) rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Moving average · ${stockOf(p)} ${measureSymbol(measureUnit(p))} on hand`, cost: 0, master: defaultCostOf(p), status: 'Zero inventory cost · verify it is intentional · to review', ref: '', action: 'average-cost' });
+    if (!p.tracked && averageCostOf(p) != null && (average === 'valid' || average === 'zero') && costState(p.price) === 'valid' && Number(p.price) + 0.005 < Number(averageCostOf(p))) rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Current sale price · ${stockOf(p)} ${measureSymbol(measureUnit(p))} stock`, cost: averageCostOf(p), master: defaultCostOf(p), status: 'Selling price below average acquisition cost · risk', ref: '', action: 'editPrice' });
+    const latestPurchase = latestPurchaseByProduct.get(p.id);
+    const lastPurchaseCost = p.lastPurchaseCost ?? latestPurchase?.line.landedCost ?? latestPurchase?.line.cost;
+    if (!p.tracked && averageCostOf(p) != null && lastPurchaseCost != null && POS_COSTING.abnormalVariance(averageCostOf(p), lastPurchaseCost, 30) && Number(p.costVerification?.value) !== Number(averageCostOf(p))) rows.push({ kind: 'product', pid: p.id, product: p.name, record: `Average vs latest purchase · ${stockOf(p)} ${measureSymbol(measureUnit(p))} on hand`, cost: averageCostOf(p), master: defaultCostOf(p), status: `Cost variance to review · last purchase ${money(lastPurchaseCost)} (not confirmed as an error)`, ref: latestPurchase?.row.no || '', action: 'average-cost' });
     if (p.tracked) for (const d of p.devs || []) {
-      const state = costState(d.cost), mismatch = (state === 'valid' || state === 'zero') && (master === 'valid' || master === 'zero') && Math.abs(Number(d.cost) - Number(p.cost)) > 0.005, priceRisk = d.status === 'in' && (state === 'valid' || state === 'zero') && costState(p.price) === 'valid' && Number(p.price) + 0.005 < Number(d.cost);
-      if (state !== 'valid' && state !== 'zero' || mismatch || priceRisk) rows.push({ kind: 'device', pid: p.id, did: d.id, product: p.name, record: `Serial ${d.imei || d.id} · ${d.status}`, cost: d.cost, master: p.cost, status: [state !== 'valid' && state !== 'zero' ? `Device cost ${state}` : '', mismatch ? 'Differs from master · verify' : '', priceRisk ? 'Current sale price below acquisition cost · risk' : ''].filter(Boolean).join('; '), ref: d.purchase || 'Opening stock', action: state !== 'valid' && state !== 'zero' || mismatch ? 'device' : 'editPrice' });
+      const state = costState(d.cost), purchase = purchaseByNo.get(d.purchase), purchaseLine = purchase?.lines?.find(line => line.pid === p.id && (line.imeis || []).includes(d.imei)), expected = purchaseLine?.landedCost ?? purchaseLine?.cost;
+      const purchaseMismatch = (state === 'valid' || state === 'zero') && expected != null && POS_COSTING.validAmount(expected) && Math.abs(Number(d.cost) - Number(expected)) > 0.005;
+      const defaultDifference = (state === 'valid' || state === 'zero') && costState(defaultCostOf(p)) !== 'missing' && Math.abs(Number(d.cost) - Number(defaultCostOf(p))) > 0.005;
+      const priceRisk = d.status === 'in' && (state === 'valid' || state === 'zero') && costState(p.price) === 'valid' && Number(p.price) + 0.005 < Number(d.cost);
+      const zeroRisk = state === 'zero' && Number(d.costVerification?.value) !== 0;
+      const sourceNeedsReview = purchaseMismatch || defaultDifference && !purchaseLine;
+      if (state !== 'valid' && state !== 'zero' || sourceNeedsReview || priceRisk || zeroRisk || defaultDifference) rows.push({ kind: 'device', pid: p.id, did: d.id, product: p.name, record: `Serial ${d.imei || d.id} · ${d.status}`, cost: d.cost, master: expected ?? defaultCostOf(p), status: [state !== 'valid' && state !== 'zero' ? `Device cost ${state}` : '', defaultDifference ? 'Different from product default · expected for serial tracking' : '', purchaseMismatch ? 'Does not match its purchase line · to review' : '', defaultDifference && !purchaseLine ? 'Purchase source unavailable · to review' : '', priceRisk ? 'Current sale price below acquisition cost · risk' : '', zeroRisk ? 'Zero serial cost · verify it is intentional · to review' : ''].filter(Boolean).join('; '), ref: d.purchase || 'Opening stock', action: state !== 'valid' && state !== 'zero' || sourceNeedsReview || zeroRisk ? 'device' : priceRisk ? 'editPrice' : '' });
     }
   }
-  for (const s of db.sales.filter(x => x.status === 'done')) for (let n = 0; n < (s.items || []).length; n++) {
-    const i = s.items[n], p = prod(i.pid), state = costState(i.cost), device = i.dev && p?.devs?.find(d => d.id === i.dev), mismatch = device && (costState(device.cost) === 'valid' || costState(device.cost) === 'zero') && Math.abs(Number(i.cost) - Number(device.cost)) > 0.005;
-    const lineNet = Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0), beforeBill = s.items.reduce((sum, x) => sum + Number(x.qty || 0) * Number(x.price || 0) - Number(x.disc || 0), 0), soldNet = lineNet - (beforeBill > 0 ? Number(s.billDisc || 0) * lineNet / beforeBill : 0), itemCost = Number(i.qty || 0) * Number(i.cost || 0), loss = state === 'valid' || state === 'zero' ? soldNet < itemCost - 0.005 : false;
-    if (state !== 'valid' && state !== 'zero' || mismatch || loss) rows.push({ kind: 'sale', sid: s.id, itemIndex: n, pid: i.pid, did: i.dev, product: i.name || p?.name || 'Missing product', record: `Invoice ${s.no} · ${s.day}${i.imei ? ` · ${i.imei}` : ''}`, cost: i.cost, master: p?.cost, status: mismatch ? 'Sale snapshot differs from device cost' : loss ? `Below cost · loss ${money(itemCost - soldNet)}` : `Sale cost ${state}`, ref: s.no, action: i.dev ? 'device' : 'sale' });
+  for (const s of db.sales.filter(x => x.status === 'done')) {
+    const impacts = POS_COSTING.saleCostImpact(s.items || [], s.billDisc);
+    for (let n = 0; n < (s.items || []).length; n++) {
+    const i = s.items[n], p = prod(i.pid), state = costState(i.cost), device = i.dev && devicesByProduct.get(p?.id)?.get(i.dev), mismatch = device && (costState(device.cost) === 'valid' || costState(device.cost) === 'zero') && Math.abs(Number(i.cost) - Number(device.cost)) > 0.005;
+    const impact = impacts[n], itemCost = impact?.cogs, loss = impact?.loss > 0.005;
+    if (state !== 'valid' && state !== 'zero' || mismatch || loss) rows.push({ kind: 'sale', sid: s.id, itemIndex: n, pid: i.pid, did: i.dev, product: i.name || p?.name || 'Missing product', record: `Invoice ${s.no} · ${s.day}${i.imei ? ` · ${i.imei}` : ''}`, cost: i.cost, master: p?.cost, status: mismatch ? 'Sale snapshot differs from device cost' : loss ? `Below cost · loss ${money(impact.loss)}` : `Sale cost ${state}`, ref: s.no, action: i.dev ? 'device' : 'sale' });
+    }
   }
-  for (const pur of db.purchases || []) for (const line of pur.lines || []) {
-    const state = costState(line.cost);
-    if (state !== 'valid' && state !== 'zero') rows.push({ kind: 'purchase', product: line.name || prod(line.pid)?.name || 'Product', record: `Purchase ${pur.no} · ${pur.day}`, cost: line.cost, master: prod(line.pid)?.cost, status: `Purchase cost ${state}`, ref: pur.no, action: '' });
+  for (const pur of db.purchases || []) {
+    const allocations = POS_COSTING.allocateLandedCosts((pur.lines || []).map(line => ({ qty: line.qty, cost: line.cost })), pur.freight || 0, pur.discount || 0);
+    for (let index = 0; index < (pur.lines || []).length; index++) {
+      const line = pur.lines[index], product = prod(line.pid), state = costState(line.cost), landed = line.landedCost ?? line.cost, landedState = costState(landed);
+      if (state !== 'valid' && state !== 'zero' || landedState !== 'valid' && landedState !== 'zero') rows.push({ kind: 'purchase', product: line.name || product?.name || 'Product', record: `Purchase ${pur.no} · ${pur.day}`, cost: landed, master: averageCostOf(product), status: `Purchase or landed cost ${state !== 'valid' && state !== 'zero' ? state : landedState}`, ref: pur.no, action: '' });
+      if (landedState === 'zero' && !Number(pur.costReview?.zeroCount || 0)) rows.push({ kind: 'purchase', product: line.name || product?.name || 'Product', record: `Purchase ${pur.no} · ${pur.day}`, cost: landed, master: averageCostOf(product), status: 'Zero purchase cost · verify it is intentional · to review', ref: pur.no, action: '' });
+      const expectedLanded = allocations[index];
+      if (expectedLanded && (landedState === 'valid' || landedState === 'zero') && Math.abs(Number(landed) - expectedLanded.landedUnitCost) > 0.02) rows.push({ kind: 'purchase', product: line.name || product?.name || 'Product', record: `Purchase ${pur.no} · landed-cost allocation`, cost: landed, master: expectedLanded.landedUnitCost, status: `Recorded landed cost differs from the invoice allocation by ${money(Number(landed) - expectedLanded.landedUnitCost)}`, ref: pur.no, action: '' });
+      if (product && !product.tracked && line.stockBefore != null && line.averageCostBefore != null && line.stockAfter != null && line.averageCostAfter != null && expectedLanded) {
+        const expectedAverage = POS_COSTING.movingAverage({ quantity: line.stockBefore, averageCost: line.averageCostBefore, receivedQuantity: line.qty, receivedValue: line.landedTotal ?? expectedLanded.landedTotal });
+        const expectedStock = Number(line.stockBefore) + Number(line.qty);
+        if (!Number.isFinite(expectedAverage) || Math.abs(Number(line.averageCostAfter) - expectedAverage) > 0.02 || Math.abs(Number(line.stockAfter) - expectedStock) > 0.000001) rows.push({ kind: 'purchase', product: line.name || product.name, record: `Purchase ${pur.no} · weighted-average snapshot`, cost: line.averageCostAfter, master: expectedAverage, status: `Saved weighted-average cost snapshot is inconsistent${Number.isFinite(expectedAverage) ? ` · expected ${money(expectedAverage)}` : ''}`, ref: pur.no, action: '' });
+      }
+    }
   }
   for (const ret of db.returns || []) for (let n = 0; n < (ret.items || []).length; n++) {
-    const item = ret.items[n], state = costState(item.cost), sale = db.sales.find(x => x.id === ret.saleId || (!ret.saleId && x.no === ret.saleNo));
-    const returnIndex = item.n === undefined || item.n === null || item.n === '' ? NaN : Number(item.n);
-    if (state !== 'valid' && state !== 'zero') rows.push({ kind: 'return', sid: sale?.id, itemIndex: item.n, pid: item.pid, did: item.dev, product: item.name, record: `Return ${ret.no} · ${ret.day}`, cost: item.cost, master: prod(item.pid)?.cost, status: `Return cost ${state}`, ref: ret.saleNo || ret.no, action: item.dev ? 'device' : sale && Number.isInteger(returnIndex) ? 'sale' : '' });
+    const item = ret.items[n], state = costState(item.cost), sale = ret.saleId ? salesById.get(ret.saleId) : salesByNo.get(ret.saleNo);
+    const returnIndex = item.n === undefined || item.n === null || item.n === '' ? NaN : Number(item.n), original = Number.isInteger(returnIndex) ? sale?.items?.[returnIndex] : item.dev ? sale?.items?.find(row => row.dev === item.dev) : null;
+    const sourceMismatch = original && (state === 'valid' || state === 'zero') && (costState(original.cost) === 'valid' || costState(original.cost) === 'zero') && Math.abs(Number(item.cost) - Number(original.cost)) > 0.005;
+    if (state !== 'valid' && state !== 'zero' || sourceMismatch) rows.push({ kind: 'return', sid: sale?.id, itemIndex: Number.isInteger(returnIndex) ? returnIndex : item.n, pid: item.pid, did: item.dev, product: item.name || prod(item.pid)?.name || 'Product', record: `Return ${ret.no} · ${ret.day}`, cost: item.cost, master: original?.cost ?? prod(item.pid)?.cost, status: sourceMismatch ? `Return snapshot differs from invoice cost ${money(original.cost)}` : `Return cost ${state}`, ref: ret.saleNo || ret.no, action: item.dev ? 'device' : sale && Number.isInteger(returnIndex) ? 'sale' : '' });
+  }
+  for (const movement of db.moves || []) {
+    const type = String(movement.type || ''), quantity = Number(movement.qty), product = prod(movement.pid);
+    if (!(type.startsWith('adjust:') || type === 'stocktake') || !Number.isFinite(quantity) || quantity === 0) continue;
+    const state = costState(movement.unitCost), expectedValue = POS_COSTING.validAmount(movement.unitCost) ? POS_COSTING.money(Math.abs(quantity) * Number(movement.unitCost)) : null;
+    const valueMismatch = expectedValue !== null && movement.value != null && Math.abs(Number(movement.value) - expectedValue) > 0.02;
+    if (state !== 'valid' && state !== 'zero' || valueMismatch) rows.push({ kind: 'adjustment', product: movement.name || product?.name || 'Product', record: `${quantity < 0 ? 'Stock loss' : 'Stock addition'} · ${movement.at || ''}`, cost: movement.unitCost, master: averageCostOf(product), status: valueMismatch ? 'Saved stock movement value differs from quantity × unit cost' : `Stock movement cost ${state}`, ref: movement.ref || movement.note || '', action: '' });
   }
   return rows;
 }
 const costTargetKey = target => encodeURIComponent(JSON.stringify(target));
 function drawCostHealth() {
   const all = costHealthRows(), q = costHealthSearch.toLowerCase();
-  const rows = all.filter(x => (costHealthFilter === 'all' || (costHealthFilter === 'errors' ? !x.status.includes('Differs from master · verify') : x.status.includes('Differs from master · verify'))) && (!q || `${x.product} ${x.record} ${x.ref} ${x.status}`.toLowerCase().includes(q)));
+  const isReview = row => row.status.includes('to review') || row.status.includes('expected for serial tracking');
+  const rows = all.filter(x => (costHealthFilter === 'all' || (costHealthFilter === 'errors' ? !isReview(x) : isReview(x))) && (!q || `${x.product} ${x.record} ${x.ref} ${x.status}`.toLowerCase().includes(q)));
   const canCorrect = ['owner', 'manager'].includes(me?.role);
-  $('#costHealthSummary').innerHTML = `<b>${all.length}</b> record(s) need attention · <b>${all.filter(x => !x.status.includes('Differs from master · verify')).length}</b> invalid, missing, below-cost or inconsistent · <b>${all.filter(x => x.status.includes('Differs from master · verify')).length}</b> legitimate-cost difference(s) to review.`;
+  $('#costHealthSummary').innerHTML = `<b>${all.length}</b> record(s) need attention · <b>${all.filter(x => !isReview(x)).length}</b> invalid, missing, below-cost or inconsistent · <b>${all.filter(isReview).length}</b> cost variance(s) or expected serial-cost difference(s) to review. Variance alone is not proof of an incorrect cost.`;
   $('#costHealthList').innerHTML = tbl(['Type', 'Product / record', 'Recorded cost', 'Current master cost', 'Finding', 'Reference', ''], rows.slice(0, 1000).map(x => {
     const correction = canCorrect && x.action === 'device' ? `<button class="btn btn-s btn-p" data-act="costReview" data-id="${costTargetKey({ kind: 'device', pid: x.pid, did: x.did })}">Review / correct</button>`
       : canCorrect && x.action === 'sale' ? `<button class="btn btn-s btn-p" data-act="costReview" data-id="${costTargetKey({ kind: 'sale', sid: x.sid, itemIndex: x.itemIndex })}">Correct verified cost</button>`
+      : canCorrect && x.action === 'average-cost' ? `<button class="btn btn-s btn-p" data-act="averageCostReview" data-id="${x.pid}">Review / correct average</button>`
       : canCorrect && ['editProd', 'editPrice'].includes(x.action) ? `<button class="btn btn-s" data-act="editProd" data-id="${x.pid}">Review product price / cost</button>` : '';
     return `<tr><td>${esc(x.kind)}</td><td>${esc(x.product)}<br><small class="mut">${esc(x.record)}</small></td><td class="r">${costState(x.cost) === 'missing' ? 'Missing' : esc(String(x.cost))}</td><td class="r">${x.master === undefined ? '—' : money(x.master)}</td><td>${esc(x.status)}</td><td>${esc(x.ref || '')}</td><td>${correction}</td></tr>`;
   }), 'No missing, invalid, below-cost or mismatched cost records found.');
 }
 P.costHealth = () => {
   if (!['owner', 'manager'].includes(me?.role)) return toast('Only managers and owners can view cost details.', 'err');
-  view(`${hdr('Inventory Cost Health', '<button class="btn" data-act="nav" data-id="reports">Financial reports</button>')}<p class="mut">Differences from the current product cost are review items, not assumed errors. Purchase records and completed-sale snapshots are preserved until an authorized, reasoned correction is applied. Zero is a valid cost; missing, invalid and negative values are reported separately.</p><div class="card" id="costHealthSummary"></div><div class="filters"><input data-in="costHealthSearch" placeholder="Search products, IMEI, invoice or reference…" style="flex:1"><select data-in="costHealthFilter"><option value="all">All findings</option><option value="errors">Errors and risks</option><option value="review">Cost differences to review</option></select></div><div id="costHealthList"></div><h3>Correction history</h3>${tbl(['Time', 'Kind', 'Target', 'Recorded cost', 'Corrected cost', 'Reason', 'Administrator'], (db.costCorrections || []).slice().reverse().map(c => `<tr><td>${dt(c.at)}</td><td>${esc(c.kind)}</td><td>${esc(c.targetLabel || '')}</td><td class="r">${money(c.previousCost)}</td><td class="r">${money(c.correctedCost)}</td><td>${esc(c.reason)}</td><td>${esc(c.user)}</td></tr>`), 'No cost corrections have been recorded.')}`);
+  view(`${hdr('Inventory Cost Health', '<button class="btn" data-act="nav" data-id="reports">Financial reports</button>')}<p class="mut">Moving-average cost is used for normal products. Serial-tracked products use each device’s acquisition cost; differences from the product default are expected. Purchase records and completed-sale snapshots remain preserved unless a manager or owner applies an audited, reasoned correction. Zero is valid; missing, invalid and negative costs are reported separately.</p><div class="card" id="costHealthSummary"></div><div class="filters"><input data-in="costHealthSearch" placeholder="Search products, IMEI, invoice or reference…" style="flex:1"><select data-in="costHealthFilter"><option value="all">All findings</option><option value="errors">Errors and risks</option><option value="review">Cost differences to review</option></select></div><div id="costHealthList"></div><h3>Correction history</h3>${tbl(['Time', 'Kind', 'Target', 'Recorded cost', 'Corrected cost', 'Reason', 'Administrator'], (db.costCorrections || []).slice().reverse().map(c => `<tr><td>${dt(c.at)}</td><td>${esc(c.kind)}</td><td>${esc(c.targetLabel || '')}</td><td class="r">${money(c.previousCost)}</td><td class="r">${money(c.correctedCost)}</td><td>${esc(c.reason)}</td><td>${esc(c.user)}</td></tr>`), 'No cost corrections have been recorded.')}`);
   drawCostHealth();
 };
 I.costHealthSearch = v => { costHealthSearch = v; drawCostHealth(); };
 I.costHealthFilter = v => { costHealthFilter = v; drawCostHealth(); };
+A.averageCostReview = pid => {
+  if (!['owner', 'manager'].includes(me?.role)) return toast('Only a manager or owner can correct average inventory cost.', 'err');
+  const product = prod(pid), current = Number(averageCostOf(product));
+  if (!product || product.tracked || stockOf(product) <= 0 || !POS_COSTING.validAmount(current)) return toast('This product does not have a safely correctable moving-average cost. Review its stock and cost records first.', 'err');
+  const fingerprint = JSON.stringify([product.stock, product.averageCost, product.cost, product.lastPurchaseCost]);
+  costReviewPending = { kind: 'average-cost', pid, fingerprint };
+  const relatedPurchases = (db.purchases || []).filter(row => row.status !== 'void' && !row.void && (row.lines || []).some(line => line.pid === product.id)), relatedSales = (db.sales || []).filter(row => row.status === 'done' && (row.items || []).some(line => line.pid === product.id)), relatedReturns = (db.returns || []).filter(row => (row.items || []).some(line => line.pid === product.id));
+  const refs = relatedPurchases.slice(-5).reverse().map(row => row.no).join(', ') || 'None recorded';
+  modal('Review moving-average cost', `<p><b>${esc(product.name)}</b> · ${formatMeasureQty(stockOf(product))} ${esc(measureSymbol(measureUnit(product)))} on hand</p><p>Current average: <b>${money(current)}</b> / ${esc(measureSymbol(measureUnit(product)))} · Inventory value: <b>${money(POS_COSTING.inventoryValue(stockOf(product), current))}</b></p><p>Last purchase cost: <b>${product.lastPurchaseCost == null ? 'not recorded' : money(product.lastPurchaseCost)}</b>. A large variance is a prompt to verify the supplier invoice and receiving history, not proof that the current cost is wrong.</p><p class="mut sm">Recent purchase references: ${esc(refs)} · Related completed invoices: ${relatedSales.length} · Return records: ${relatedReturns.length}. This correction changes current on-hand valuation only; saved purchase costs, invoices, return snapshots and prior reporting-period sales remain unchanged.</p><label class="f"><span>Verified average cost per base unit *</span><input id="correctedAverageCost" type="number" min="0" step="0.00000001" value="${esc(current)}" required></label><label class="f"><span>Correction reason / supporting reference *</span><textarea id="averageCostReason" rows="3" maxlength="500" required placeholder="Supplier invoice, count reconciliation, or other evidence"></textarea></label>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="applyAverageCostCorrection">Preview impact</button>`, true);
+};
+A.applyAverageCostCorrection = async () => {
+  if (!costReviewPending || costReviewPending.kind !== 'average-cost' || !['owner', 'manager'].includes(me?.role)) return toast('Average-cost review expired. Reopen the record.', 'err');
+  const product = prod(costReviewPending.pid), raw = $('#correctedAverageCost')?.value, corrected = Number(raw), reason = ($('#averageCostReason')?.value || '').trim();
+  if (!product || product.tracked || raw === '' || !POS_COSTING.validAmount(corrected) || !reason) return toast('Enter a valid verified average cost and explain the supporting evidence.', 'err');
+  const fingerprint = JSON.stringify([product.stock, product.averageCost, product.cost, product.lastPurchaseCost]);
+  if (fingerprint !== costReviewPending.fingerprint) { costReviewPending = null; closeTop(); return toast('Stock or cost history changed. Reopen the review before correcting it.', 'err'); }
+  const previousCost = Number(averageCostOf(product)), previousValue = POS_COSTING.inventoryValue(product.stock, previousCost), correctedValue = POS_COSTING.inventoryValue(product.stock, corrected), purchases = (db.purchases || []).filter(row => row.status !== 'void' && !row.void && (row.lines || []).some(line => line.pid === product.id)), sales = (db.sales || []).filter(row => row.status === 'done' && (row.items || []).some(line => line.pid === product.id)), returns = (db.returns || []).filter(row => (row.items || []).some(line => line.pid === product.id)), impact = { quantity: product.stock, inventoryDelta: r2(correctedValue - previousValue), previousInventoryValue: previousValue, correctedInventoryValue: correctedValue, lastPurchaseCost: product.lastPurchaseCost ?? null, purchaseReferences: purchases.slice(-10).reverse().map(row => row.no), relatedSalesCount: sales.length, relatedReturnsCount: returns.length };
+  closeTop();
+  const preview = `${product.name}\nAverage cost: ${money(previousCost)} → ${money(corrected)} per ${measureSymbol(measureUnit(product))}\nStock: ${formatMeasureQty(product.stock)} ${measureSymbol(measureUnit(product))}\nInventory value: ${money(previousValue)} → ${money(correctedValue)} (${impact.inventoryDelta >= 0 ? '+' : ''}${money(impact.inventoryDelta)})\nLast purchase cost remains: ${product.lastPurchaseCost == null ? 'not recorded' : money(product.lastPurchaseCost)}\n\nPast sales and return snapshots will not be rewritten. Apply this verified correction?`;
+  if (!(await confirmDlg(preview, 'Apply average-cost correction'))) return;
+  if (LIVE_WEB && (cloudMutationId || localStorage.getItem(LS_KEY + ':pending'))) { await flush(); await syncCloud(); if (cloudMutationId || cloudLastError) return toast(`Correction stopped: pending cloud changes must sync first. ${cloudLastError || ''}`.trim(), 'err'); }
+  if (window.posApi) { try { await window.posApi.save(db); } catch (error) { return toast(`Correction stopped: current data could not be saved before backup (${error.message}).`, 'err'); } const backup = await window.posApi.backupNow(); if (!backup?.ok) return toast(`Correction stopped: the safety backup failed (${backup?.error || 'unknown error'}).`, 'err'); }
+  else if (!LIVE_WEB) { const snapshot = JSON.stringify(db); if (JSON.stringify(JSON.parse(snapshot)) !== snapshot) return toast('Correction stopped: the safety copy could not be verified.', 'err'); download(`POS360_cost_correction_backup_${ymd()}.json`, snapshot, 'application/json'); if (!(await confirmDlg('A verified JSON safety copy has been prepared for download. Confirm that you saved it before applying this correction.', 'I saved the backup'))) return; }
+  const beforeSnapshot = JSON.stringify(db), record = { id: uid(), at: nowISO(), user: me.name, userId: me.id || '', role: me.role, reason, kind: 'average-cost', targetLabel: `${product.name} · moving average`, previousCost, correctedCost: corrected, impact, changes: [{ type: 'product-average', productId: product.id, previous: previousCost, value: corrected }] };
+  product.averageCost = POS_COSTING.unitCost(corrected); product.cost = product.averageCost;
+  product.costVerification = { kind: corrected === 0 ? 'zero-cost-confirmation' : 'verified-average-cost', value: corrected, at: record.at, user: record.user, reason };
+  product.averageCostHistory = Array.isArray(product.averageCostHistory) ? product.averageCostHistory : [];
+  product.averageCostHistory.push({ correctionId: record.id, at: record.at, user: record.user, previous: previousCost, value: corrected, reason });
+  db.costCorrections = Array.isArray(db.costCorrections) ? db.costCorrections : []; db.costCorrections.push(record);
+  log('cost correction', `${record.targetLabel}: ${money(previousCost)} → ${money(corrected)}; ${reason}`);
+  try { await persistVerifiedCostCorrection(beforeSnapshot); }
+  catch (error) { db = JSON.parse(beforeSnapshot); costReviewPending = null; P.costHealth(); return toast(`Correction was not saved: ${error.message}. The previous records remain intact.`, 'err'); }
+  costReviewPending = null; P.costHealth(); toast('Verified moving-average correction recorded. Historical transaction costs remain unchanged.');
+};
 function correctionTargets(target) {
   const sales = [], returns = [], devices = []; let ambiguous = false;
   if (target.kind === 'device') {
@@ -388,7 +583,7 @@ A.costReview = encoded => {
   const current = target.kind === 'device' ? device.cost : targets.sales[0].item.cost, preview = correctionPreview(targets, Number(current) || 0);
   const records = [...targets.sales.map(x => `Sale ${x.sale.no} (${x.sale.day})`), ...targets.returns.map(x => `Return ${x.ret.no} (${x.ret.day})`), ...targets.devices.map(x => { const purchase = db.purchases.find(pur => pur.no === x.device.purchase); return `${x.device.status === 'in' ? 'In-stock device' : 'Device'} ${x.device.imei} · ${purchase ? `Purchase ${purchase.no} (${purchase.day})` : 'Opening stock'}`; })];
   costReviewPending = { target, fingerprint: JSON.stringify(targets.sales.map(x => [x.sale.id, x.index, x.before]).concat(targets.returns.map(x => [x.ret.id, x.index, x.before]), targets.devices.map(x => [x.device.id, x.before]))) };
-  modal('Verify acquisition cost', `<p><b>${esc(product?.name || 'Product')}</b> · ${esc(device?.imei || targets.sales[0]?.sale.no || '')}</p><p>Recorded cost: <b>${current === undefined ? 'missing' : money(current)}</b> · Current product default: <b>${money(product?.cost)}</b></p><p>${targets.sales.length} sale line(s), ${targets.returns.length} return line(s), ${targets.devices.length} inventory device(s) will be updated to the verified cost. The purchase invoice cost, sale revenue, taxes, payments, balances and stock quantity will not change.</p><div class="mut sm">Affected records: ${esc(records.join(' · ') || 'No linked completed transactions')}</div><label class="f"><span>Verified acquisition cost *</span><input id="correctedCost" type="number" min="0" step="0.01" value="${esc(current ?? '')}" required></label><label class="f"><span>Correction reason *</span><textarea id="correctionReason" rows="3" maxlength="500" required placeholder="Explain how the actual cost was verified"></textarea></label>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="applyCostCorrection">Review impact</button>`, true);
+  modal('Verify acquisition cost', `<p><b>${esc(product?.name || 'Product')}</b> · ${esc(device?.imei || targets.sales[0]?.sale.no || '')}</p><p>Recorded cost: <b>${current === undefined ? 'missing' : money(current)}</b> · Default for new stock: <b>${money(defaultCostOf(product))}</b></p><p>${targets.sales.length} sale line(s), ${targets.returns.length} return line(s), ${targets.devices.length} inventory device(s) will be updated to the verified cost. The purchase invoice cost, sale revenue, taxes, payments, balances and stock quantity will not change.</p><div class="mut sm">Affected records: ${esc(records.join(' · ') || 'No linked completed transactions')}</div><label class="f"><span>Verified acquisition cost *</span><input id="correctedCost" type="number" min="0" step="0.01" value="${esc(current ?? '')}" required></label><label class="f"><span>Correction reason *</span><textarea id="correctionReason" rows="3" maxlength="500" required placeholder="Explain how the actual cost was verified"></textarea></label>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="applyCostCorrection">Review impact</button>`, true);
 };
 A.applyCostCorrection = async (id, el) => {
   if (!costReviewPending || !['owner', 'manager'].includes(me?.role)) return toast('Cost correction session expired. Open the record again.', 'err');
@@ -416,7 +611,8 @@ A.applyCostCorrection = async (id, el) => {
   }
   const beforeSnapshot = JSON.stringify(db);
   const record = { id: uid(), at: nowISO(), user: me.name, userId: me.id || '', role: me.role, reason, kind: target.kind, targetLabel: target.kind === 'device' ? `${prod(target.pid)?.name || ''} · ${targets.devices[0].device.imei}` : `Sale ${targets.sales[0].sale.no} · ${targets.sales[0].item.name}`, previousCost: targets.devices[0]?.before ?? targets.sales[0]?.before, correctedCost: corrected, impact, changes: [] };
-  for (const x of targets.devices) { x.device.originalCost ??= x.before; x.device.cost = corrected; x.device.costHistory = Array.isArray(x.device.costHistory) ? x.device.costHistory : []; x.device.costHistory.push({ correctionId: record.id, at: record.at, user: record.user, previous: x.before, value: corrected, reason }); record.changes.push({ type: 'device', productId: x.product.id, deviceId: x.device.id, previous: x.before, value: corrected }); }
+  for (const x of targets.devices) { x.device.originalCost ??= x.before; x.device.cost = corrected; x.device.costVerification = { kind: corrected === 0 ? 'zero-cost-confirmation' : 'verified-device-cost', value: corrected, at: record.at, user: record.user, reason }; x.device.costHistory = Array.isArray(x.device.costHistory) ? x.device.costHistory : []; x.device.costHistory.push({ correctionId: record.id, at: record.at, user: record.user, previous: x.before, value: corrected, reason }); record.changes.push({ type: 'device', productId: x.product.id, deviceId: x.device.id, previous: x.before, value: corrected }); }
+  for (const x of targets.devices) recount(x.product);
   for (const x of targets.sales) { x.item.originalCost ??= x.before; x.item.cost = corrected; x.item.costCorrectionId = record.id; record.changes.push({ type: 'sale', saleId: x.sale.id, itemIndex: x.index, previous: x.before, value: corrected }); }
   for (const x of targets.returns) { x.item.originalCost ??= x.before; x.item.cost = corrected; x.item.costCorrectionId = record.id; record.changes.push({ type: 'return', returnId: x.ret.id, itemIndex: x.index, previous: x.before, value: corrected }); }
   db.costCorrections = Array.isArray(db.costCorrections) ? db.costCorrections : []; db.costCorrections.push(record);
@@ -1376,7 +1572,7 @@ A.qeSave = () => {
   qeMount(); toast(inv ? 'Invoice document saved' : 'Quotation saved');
 };
 
-A.convertQuote = async id => { const q = db.quotations.find(x => x.id === id); if (!q || q.status === 'converted' || q.type === 'invoice') return; if (!(await confirmDlg(`Convert ${q.no} to a sale? Stock and payment will be handled in Point of Sale.`, 'Continue'))) return; if (cart.length) return toast('Finish or hold the current bill before loading a quotation', 'err'); const missing = q.items.filter(i => i.pid && !prod(i.pid)); if (missing.length) return toast('A quoted product is no longer in the product list', 'err'); for (const i of q.items) { if (!i.pid) return toast('Custom quotation items cannot be converted to a stock sale. Replace them with products first.', 'err'); const p = prod(i.pid); if (p.tracked || num(i.qty) > p.stock) return toast(`${p.name} is tracked by serial number or has insufficient stock`, 'err'); } cart = q.items.map(i => { const p = prod(i.pid), regular = num(p.price), quoted = num(i.price); return { pid:i.pid, name:p.name, qty:num(i.qty), price:regular, disc:r2(Math.max(regular - quoted, 0) * num(i.qty)), cost:p.cost || 0, dev:null, imei:'', warrantyM:p.warranty || 0 }; }); ps.cust = q.customerId || ''; ps.customerReady = !!cust(ps.cust); ps.customerPhone = cust(ps.cust)?.phone || ''; ps.dVal = 0; q.status = 'accepted'; q.acceptedAt = nowISO(); save(); nav('pos'); toast('Quote loaded into Point of Sale. Review tax and complete payment to create the sale.'); };
+A.convertQuote = async id => { const q = db.quotations.find(x => x.id === id); if (!q || q.status === 'converted' || q.type === 'invoice') return; if (!(await confirmDlg(`Convert ${q.no} to a sale? Stock and payment will be handled in Point of Sale.`, 'Continue'))) return; if (cart.length) return toast('Finish or hold the current bill before loading a quotation', 'err'); const missing = q.items.filter(i => i.pid && !prod(i.pid)); if (missing.length) return toast('A quoted product is no longer in the product list', 'err'); for (const i of q.items) { if (!i.pid) return toast('Custom quotation items cannot be converted to a stock sale. Replace them with products first.', 'err'); const p = prod(i.pid); if (p.tracked || num(i.qty) > p.stock) return toast(`${p.name} is tracked by serial number or has insufficient stock`, 'err'); } cart = q.items.map(i => { const p = prod(i.pid), regular = num(p.price), quoted = num(i.price); return { pid:i.pid, name:p.name, qty:num(i.qty), price:regular, disc:r2(Math.max(regular - quoted, 0) * num(i.qty)), cost:averageCostOf(p) || 0, dev:null, imei:'', warrantyM:p.warranty || 0 }; }); ps.cust = q.customerId || ''; ps.customerReady = !!cust(ps.cust); ps.customerPhone = cust(ps.cust)?.phone || ''; ps.dVal = 0; q.status = 'accepted'; q.acceptedAt = nowISO(); save(); nav('pos'); toast('Quote loaded into Point of Sale. Review tax and complete payment to create the sale.'); };
 /* ================= INVOICE: ONE BUSINESS INVOICE DESIGN + PRINTER & PAGE SETUP =================
    The "Business invoice" is the same A4 design that the Quotations section uses for its Invoice tab.
    It is edited on this page and saved once in settings.invoiceDesign (additive setting, read defensively).

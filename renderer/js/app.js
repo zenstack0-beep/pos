@@ -151,6 +151,7 @@ let startupReady = false;
 function normalizeData(data) {
   const df = defaults();
   const normalized = data && typeof data === 'object' && !Array.isArray(data) ? data : df;
+  POS_COSTING.migrateData(normalized);
   normalized.settings = Object.assign(df.settings, normalized.settings && typeof normalized.settings === 'object' && !Array.isArray(normalized.settings) ? normalized.settings : {});
   for (const key of Object.keys(df)) if (!(key in normalized)) normalized[key] = df[key];
   normalized.counters = Object.assign(df.counters, normalized.counters && typeof normalized.counters === 'object' && !Array.isArray(normalized.counters) ? normalized.counters : {});

@@ -33,7 +33,7 @@ const sup = id => db.suppliers.find(c => c.id === id);
 
 function defaults() {
   return {
-    v: 1,
+    v: 2,
     settings: {
       business: 'POS', address: '', phone: '', phone2: '', email: '', tagline: '', description: '', logoData: '', customerDisplay: false,
       invoiceStyle: 'a4', invoiceNotes: 'It was great doing business with you.', invoiceTerms: 'Please make the payment by the due date.',
@@ -196,7 +196,16 @@ async function loadDB() {
     else d = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
   }
   catch (e) { throw new Error('Local shop data could not be opened. The app has not created or replaced any database files. ' + (e?.message || '')); }
-  if (d && typeof d === 'object' && !Array.isArray(d)) { const df = defaults(); d.settings = Object.assign(df.settings, d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings) ? d.settings : {}); for (const k in df) if (!(k in d)) d[k] = df[k]; d.counters = Object.assign(df.counters, d.counters && typeof d.counters === 'object' ? d.counters : {}); }
+  if (d && typeof d === 'object' && !Array.isArray(d)) {
+    const migration = POS_COSTING.migrateData(d);
+    if (migration.changed && window.posApi?.backupNow) {
+      const backup = await window.posApi.backupNow();
+      if (!backup?.ok) throw new Error(`Inventory cost migration stopped because its safety backup failed${backup?.error ? `: ${backup.error}` : '.'}`);
+    }
+    const df = defaults(); d.settings = Object.assign(df.settings, d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings) ? d.settings : {}); for (const k in df) if (!(k in d)) d[k] = df[k]; d.counters = Object.assign(df.counters, d.counters && typeof d.counters === 'object' ? d.counters : {});
+    if (migration.changed && window.posApi) await window.posApi.save(d);
+    else if (migration.changed && !LIVE_WEB) localStorage.setItem(LS_KEY, JSON.stringify(d));
+  }
   // Replace the placeholder URL retained by older client profiles.
   if (d?.settings?.updateManifestUrl === 'https://YOUR-VERCEL-DOMAIN/updates/latest.json') {
     d.settings.updateManifestUrl = defaults().settings.updateManifestUrl;
@@ -218,17 +227,15 @@ const hashPw = (salt, pw) => sha(salt + ':' + pw);
 /* ---------- stock helpers ---------- */
 const stockOf = p => p.tracked ? p.devs.filter(d => d.status === 'in').length : p.stock;
 function costState(value) {
-  if (value === undefined || value === null || value === '') return 'missing';
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 'invalid';
-  if (n < 0) return 'negative';
-  return n === 0 ? 'zero' : 'valid';
+  return POS_COSTING.costState(value);
 }
+const averageCostOf = p => p?.averageCost ?? p?.cost;
+const defaultCostOf = p => p?.defaultCost ?? p?.cost;
 function resolvedCost(product, device = null) {
   const d = typeof device === 'string' ? product?.devs?.find(x => x.id === device) : device;
   // A serialized unit's acquisition cost is its own record. Never substitute
   // the current product default when that record is missing or invalid.
-  const value = product?.tracked ? d?.cost : product?.cost;
+  const value = product?.tracked ? d?.cost : averageCostOf(product);
   const state = costState(value);
   return { value: state === 'valid' || state === 'zero' ? Number(value) : null, state, source: product?.tracked ? 'device' : 'weighted-average' };
 }
@@ -252,8 +259,17 @@ function productStockValue(p) {
   const cost = resolvedCost(p);
   return cost.value === null ? { value: 0, incomplete: stockOf(p) > 0 ? 1 : 0 } : { value: r2(stockOf(p) * cost.value), incomplete: 0 };
 }
-function recount(p) { if (p.tracked) p.stock = p.devs.filter(d => d.status === 'in').length; }
-function move(p, qty, type, ref, note) { db.moves.unshift({ id: uid(), at: nowISO(), pid: p.id, name: p.name, qty, type, ref: ref || '', note: note || '', user: me ? me.name : '' }); if (db.moves.length > 20000) db.moves.length = 20000; }
+function recount(p) {
+  if (!p.tracked) return;
+  const devices = (p.devs || []).filter(d => d.status === 'in'); p.stock = devices.length;
+  if (!devices.length) { p.averageCost = defaultCostOf(p) ?? null; return; }
+  if (devices.every(d => POS_COSTING.validAmount(d.cost))) p.averageCost = POS_COSTING.unitCost(devices.reduce((sum, d) => sum + Number(d.cost), 0) / devices.length);
+  else p.averageCost = null;
+}
+function move(p, qty, type, ref, note, costSnapshot = null) {
+  db.moves.unshift({ id: uid(), at: nowISO(), pid: p.id, name: p.name, qty, type, ref: ref || '', note: note || '', user: me ? me.name : '', ...(costSnapshot && Number.isFinite(Number(costSnapshot.unitCost)) ? { unitCost: Number(costSnapshot.unitCost), value: POS_COSTING.money(Math.abs(Number(qty)) * Number(costSnapshot.unitCost)), costMethod: p.tracked ? 'specific-identification' : 'moving-weighted-average' } : {}), ...(costSnapshot?.costReview ? { costReview: costSnapshot.costReview } : {}) });
+  if (db.moves.length > 20000) db.moves.length = 20000;
+}
 function luhn(s) { let sum = 0, alt = false; for (let i = s.length - 1; i >= 0; i--) { let n = +s[i]; if (alt) { n *= 2; if (n > 9) n -= 9; } sum += n; alt = !alt; } return sum % 10 === 0; }
 function parseDevices(text, extraSeen) {
   const seen = new Set(extraSeen || []); db.products.forEach(p => p.devs.forEach(d => { seen.add(d.imei); if (d.imei2) seen.add(d.imei2); }));
@@ -447,27 +463,25 @@ function applyTheme() {
 
 /* ---------- accounting ---------- */
 function stats(from, to) {
-  const inR = d => d >= from && d <= to; let net = 0, gross = 0, disc = 0, tax = 0, cogs = 0, count = 0, incompleteCosts = 0; const meth = {};
+  const inR = d => d >= from && d <= to; let net = 0, gross = 0, disc = 0, tax = 0, cogs = 0, count = 0, incompleteCosts = 0, inventoryLoss = 0, incompleteAdjustmentCosts = 0; const meth = {};
   db.sales.filter(s => s.status === 'done' && inR(s.day)).forEach(s => {
     count++; gross += s.itemsGross; disc += s.lineDisc + s.billDisc; tax += s.tax; net += s.total - s.tax;
-    s.items.forEach(i => { const state = costState(i.cost); if (state === 'missing' || state === 'invalid' || state === 'negative') incompleteCosts++; else cogs += Number(i.cost) * Number(i.qty); }); s.pays.forEach(p => meth[p.method] = (meth[p.method] || 0) + p.amount);
+    POS_COSTING.saleCostImpact(s.items, s.billDisc).forEach(line => { if (line.cogs === null) incompleteCosts++; else cogs += line.cogs; }); s.pays.forEach(p => meth[p.method] = (meth[p.method] || 0) + p.amount);
   });
   let rNet = 0, rCost = 0, rCount = 0;
   db.returns.filter(r => inR(r.day)).forEach(r => { rCount++; rNet += r.refund - r.tax; r.items.forEach(i => { if (i.restock) { const state = costState(i.cost); if (state === 'missing' || state === 'invalid' || state === 'negative') incompleteCosts++; else rCost += Number(i.cost) * Number(i.qty); } }); });
+  db.moves.filter(move => inR(String(move.at || '').slice(0, 10)) && (String(move.type || '').startsWith('adjust:') || move.type === 'stocktake') && Number(move.qty) < 0).forEach(move => {
+    const unitCost = move.unitCost, state = costState(unitCost);
+    if (state === 'missing' || state === 'invalid' || state === 'negative') incompleteAdjustmentCosts++;
+    else inventoryLoss += POS_COSTING.money(Math.abs(Number(move.qty)) * Number(unitCost));
+  });
   const exp = db.expenses.filter(e => !e.void && inR(e.date)).reduce((a, e) => a + e.amount, 0);
   const netSales = r2(net - rNet), cogsNet = r2(cogs - rCost), gp = r2(netSales - cogsNet);
   const lossSales = db.sales.filter(s => s.status === 'done' && inR(s.day)).map(s => {
-    const beforeBill = (s.items || []).reduce((sum, i) => sum + Math.max(0, Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0)), 0);
-    const costLoss = (s.items || []).reduce((sum, i) => {
-      const cost = costState(i.cost);
-      if (cost !== 'valid' && cost !== 'zero') return sum;
-      const lineNet = Math.max(0, Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0));
-      const billShare = beforeBill > 0 ? Number(s.billDisc || 0) * lineNet / beforeBill : 0;
-      return sum + Math.max(0, Number(i.cost) * Number(i.qty || 0) - (lineNet - billShare));
-    }, 0);
+    const costLoss = POS_COSTING.saleCostImpact(s.items, s.billDisc).reduce((sum, line) => sum + (line.loss || 0), 0);
     return costLoss > 0.005 ? { ...s, costLoss: r2(costLoss) } : null;
   }).filter(Boolean);
-  return { count, gross: r2(gross), disc: r2(disc), tax: r2(tax), returns: r2(rNet), rCount, netSales, cogs: cogsNet, gp, exp: r2(exp), net: r2(gp - exp), meth, incompleteCosts, lossSales };
+  return { count, gross: r2(gross), disc: r2(disc), tax: r2(tax), returns: r2(rNet), rCount, netSales, cogs: cogsNet, gp, inventoryLoss: r2(inventoryLoss), exp: r2(exp), net: r2(gp - inventoryLoss - exp), meth, incompleteCosts, incompleteAdjustmentCosts, lossSales };
 }
 function stockValue() { return stockValueSummary().value; }
 function receipt(s) {
