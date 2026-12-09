@@ -47,6 +47,9 @@ function defaults() {
       invoicePaper: 'A4', invoicePaperW: 210, invoicePaperH: 297, invoiceMarginT: 0, invoiceMarginR: 0, invoiceMarginB: 0, invoiceMarginL: 0, invoiceFit: 'auto', invoiceScale: 100, invoiceOffsetX: 0, invoiceOffsetY: 0, footer: 'Thank you for shopping with us!',
       returnPolicy: 'Exchange within 7 days with receipt. No cash refunds.', warranty: 'Warranty as per supplier terms.',
       invPrefix: 'INV-', purPrefix: 'PUR-', retPrefix: 'RET-', lowStock: 5, maxDiscountPct: 20,
+      // Existing installations inherit the conservative blocking mode. New
+      // shops opt into explicit manager approval in first-run setup.
+      belowCostMode: 'block',
       accent: '#f97316', dark: false, labelW: 50, labelH: 30, labelCols: 3, labelName: true, labelSku: true, labelPrice: true, labelBiz: true,
       labelPageW: 210, labelPageH: 297, labelMarginTop: 3, labelMarginRight: 3, labelMarginBottom: 3, labelMarginLeft: 3, labelGapX: 1, labelGapY: 1, labelPadding: 1, labelAutoAlign: true, labelOffsetX: 0, labelOffsetY: 0,
       backupDir: '', backupTime: '02:00', backupFrequency: 'daily', backupWeekday: 1, backupKeep: 30, backupOn: true, payMethods: 'Cash,Card,Bank Transfer,QR / Digital', updateManifestUrl: 'https://pos360live.vercel.app/updates/latest.json', attendanceStart: '09:00', docSub: '', docFootTag: '', docSignName: '', docLogo: '', docBulb: '', docSign: ''
@@ -56,7 +59,7 @@ function defaults() {
     brands: ['Apple', 'Samsung', 'Xiaomi', 'Huawei', 'Oppo', 'Vivo', 'Realme', 'Anker', 'JBL', 'Generic'],
     expCats: ['Rent', 'Electricity', 'Internet', 'Salaries', 'Transport', 'Repairs', 'Packaging', 'Bank Charges', 'Marketing', 'Miscellaneous'],
     products: [], suppliers: [], customers: [], sales: [], returns: [], purchases: [], expenses: [], payments: [],
-    moves: [], held: [], shifts: [], attendance: [], payroll: [], payrollPayments: [], payrollAdvances: [], payrollLeave: [], payrollProfiles: [], salaryStructures: [], payrollComponents: [], overtimeRecords: [], leaveRecords: [], employeeLoans: [], payrollAdjustments: [], payrollAudit: [], audit: [], users: [], quotations: [], quotationTemplates: [],
+    moves: [], held: [], shifts: [], attendance: [], payroll: [], payrollPayments: [], payrollAdvances: [], payrollLeave: [], payrollProfiles: [], salaryStructures: [], payrollComponents: [], overtimeRecords: [], leaveRecords: [], employeeLoans: [], payrollAdjustments: [], payrollAudit: [], audit: [], costCorrections: [], users: [], quotations: [], quotationTemplates: [],
     counters: { sale: 0, pur: 0, ret: 0, bar: 0, sku: 0, quote: 0 }
   };
 }
@@ -214,6 +217,41 @@ const hashPw = (salt, pw) => sha(salt + ':' + pw);
 
 /* ---------- stock helpers ---------- */
 const stockOf = p => p.tracked ? p.devs.filter(d => d.status === 'in').length : p.stock;
+function costState(value) {
+  if (value === undefined || value === null || value === '') return 'missing';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 'invalid';
+  if (n < 0) return 'negative';
+  return n === 0 ? 'zero' : 'valid';
+}
+function resolvedCost(product, device = null) {
+  const d = typeof device === 'string' ? product?.devs?.find(x => x.id === device) : device;
+  // A serialized unit's acquisition cost is its own record. Never substitute
+  // the current product default when that record is missing or invalid.
+  const value = product?.tracked ? d?.cost : product?.cost;
+  const state = costState(value);
+  return { value: state === 'valid' || state === 'zero' ? Number(value) : null, state, source: product?.tracked ? 'device' : 'weighted-average' };
+}
+function stockValueSummary() {
+  let value = 0, incomplete = 0;
+  for (const p of db.products.filter(x => x.active !== false)) {
+    const item = productStockValue(p); value += item.value; incomplete += item.incomplete;
+  }
+  return { value: r2(value), incomplete };
+}
+function productStockValue(p) {
+  if (p.tracked) {
+    let value = 0, incomplete = 0;
+    for (const d of (p.devs || []).filter(x => x.status === 'in')) {
+      const cost = resolvedCost(p, d);
+      if (cost.value === null) incomplete++;
+      else value += cost.value;
+    }
+    return { value: r2(value), incomplete };
+  }
+  const cost = resolvedCost(p);
+  return cost.value === null ? { value: 0, incomplete: stockOf(p) > 0 ? 1 : 0 } : { value: r2(stockOf(p) * cost.value), incomplete: 0 };
+}
 function recount(p) { if (p.tracked) p.stock = p.devs.filter(d => d.status === 'in').length; }
 function move(p, qty, type, ref, note) { db.moves.unshift({ id: uid(), at: nowISO(), pid: p.id, name: p.name, qty, type, ref: ref || '', note: note || '', user: me ? me.name : '' }); if (db.moves.length > 20000) db.moves.length = 20000; }
 function luhn(s) { let sum = 0, alt = false; for (let i = s.length - 1; i >= 0; i--) { let n = +s[i]; if (alt) { n *= 2; if (n > 9) n -= 9; } sum += n; alt = !alt; } return sum % 10 === 0; }
@@ -293,12 +331,16 @@ function formModal(title, fields, cb, saveText = 'Save', wide = false) {
   ov.querySelector('form').addEventListener('submit', e => { e.preventDefault(); A.formOK(null, ov.querySelector('[data-act=formOK]')); });
   return ov;
 }
-A.formOK = (id, el) => {
+A.formOK = async (id, el) => {
   const ov = el.closest('.ov'), form = ov.querySelector('form'), v = {};
   if (!form.reportValidity()) return;
   ov._fields.forEach(f => { const e = form.elements[f.k]; v[f.k] = f.t === 'checkbox' ? e.checked : f.t === 'number' ? num(e.value) : (e.value || '').trim(); });
-  const r = ov._cb(v);
-  if (typeof r === 'string') return toast(r, 'err');
+  el.disabled = true;
+  let r;
+  try { r = await ov._cb(v); }
+  catch (error) { el.disabled = false; return toast(error?.message || 'Could not save this change.', 'err'); }
+  if (typeof r === 'string') { el.disabled = false; return toast(r, 'err'); }
+  if (r === false) { el.disabled = false; return; }
   ov.remove();
 };
 function confirmDlg(msg, okText = 'Confirm') {
@@ -338,18 +380,29 @@ function applyTheme() {
 
 /* ---------- accounting ---------- */
 function stats(from, to) {
-  const inR = d => d >= from && d <= to; let net = 0, gross = 0, disc = 0, tax = 0, cogs = 0, count = 0; const meth = {};
+  const inR = d => d >= from && d <= to; let net = 0, gross = 0, disc = 0, tax = 0, cogs = 0, count = 0, incompleteCosts = 0; const meth = {};
   db.sales.filter(s => s.status === 'done' && inR(s.day)).forEach(s => {
     count++; gross += s.itemsGross; disc += s.lineDisc + s.billDisc; tax += s.tax; net += s.total - s.tax;
-    s.items.forEach(i => cogs += i.cost * i.qty); s.pays.forEach(p => meth[p.method] = (meth[p.method] || 0) + p.amount);
+    s.items.forEach(i => { const state = costState(i.cost); if (state === 'missing' || state === 'invalid' || state === 'negative') incompleteCosts++; else cogs += Number(i.cost) * Number(i.qty); }); s.pays.forEach(p => meth[p.method] = (meth[p.method] || 0) + p.amount);
   });
   let rNet = 0, rCost = 0, rCount = 0;
-  db.returns.filter(r => inR(r.day)).forEach(r => { rCount++; rNet += r.refund - r.tax; r.items.forEach(i => { if (i.restock) rCost += i.cost * i.qty; }); });
+  db.returns.filter(r => inR(r.day)).forEach(r => { rCount++; rNet += r.refund - r.tax; r.items.forEach(i => { if (i.restock) { const state = costState(i.cost); if (state === 'missing' || state === 'invalid' || state === 'negative') incompleteCosts++; else rCost += Number(i.cost) * Number(i.qty); } }); });
   const exp = db.expenses.filter(e => !e.void && inR(e.date)).reduce((a, e) => a + e.amount, 0);
   const netSales = r2(net - rNet), cogsNet = r2(cogs - rCost), gp = r2(netSales - cogsNet);
-  return { count, gross: r2(gross), disc: r2(disc), tax: r2(tax), returns: r2(rNet), rCount, netSales, cogs: cogsNet, gp, exp: r2(exp), net: r2(gp - exp), meth };
+  const lossSales = db.sales.filter(s => s.status === 'done' && inR(s.day)).map(s => {
+    const beforeBill = (s.items || []).reduce((sum, i) => sum + Math.max(0, Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0)), 0);
+    const costLoss = (s.items || []).reduce((sum, i) => {
+      const cost = costState(i.cost);
+      if (cost !== 'valid' && cost !== 'zero') return sum;
+      const lineNet = Math.max(0, Number(i.qty || 0) * Number(i.price || 0) - Number(i.disc || 0));
+      const billShare = beforeBill > 0 ? Number(s.billDisc || 0) * lineNet / beforeBill : 0;
+      return sum + Math.max(0, Number(i.cost) * Number(i.qty || 0) - (lineNet - billShare));
+    }, 0);
+    return costLoss > 0.005 ? { ...s, costLoss: r2(costLoss) } : null;
+  }).filter(Boolean);
+  return { count, gross: r2(gross), disc: r2(disc), tax: r2(tax), returns: r2(rNet), rCount, netSales, cogs: cogsNet, gp, exp: r2(exp), net: r2(gp - exp), meth, incompleteCosts, lossSales };
 }
-function stockValue() { return r2(db.products.filter(p => p.active !== false).reduce((a, p) => a + stockOf(p) * p.cost, 0)); }
+function stockValue() { return stockValueSummary().value; }
 function receipt(s) {
   if (S().invoiceStyle !== 'receipt') return businessInvoiceHTML(s);     // one business invoice design (see pages2.js)
   const w = S().receiptSize, sheet = w === 'A4' || w === 'Letter', autoW = w === 'auto', customW = Math.max(30, Math.min(300, num(S().receiptCustomW || 80)));
