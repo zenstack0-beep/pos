@@ -1260,9 +1260,11 @@ function qdEnsureStyle() {
 
 /* ---- document data ---- */
 const qdCustomerPrice = (p, customer) => String(customer?.type || '').trim().toLowerCase() === 'wholesale' && num(p?.wholesale) > 0 ? num(p.wholesale) : num(p?.price);
-const qdItem = (p, customer) => p
-  ? { pid: p.id, name: [p.name, p.sku ? 'Product Code: ' + p.sku : '', num(p.warranty) > 0 ? p.warranty + (num(p.warranty) === 1 ? ' Month' : ' Months') + ' Warranty' : ''].filter(Boolean).join('\n'), sku: p.sku || '', unit: measureUnit(p), qty: 1, regularPrice: num(p.price), price: qdCustomerPrice(p, customer) }
-  : { pid: '', name: '', sku: '', unit: 'each', qty: 1, regularPrice: 0, price: 0 };
+const qdItem = (p, customer) => {
+  if (!p) return { pid: '', name: '', sku: '', unit: 'each', qty: 1, regularPrice: 0, price: 0 };
+  const customerPrice = qdCustomerPrice(p, customer);
+  return { pid: p.id, name: [p.name, p.sku ? 'Product Code: ' + p.sku : '', num(p.warranty) > 0 ? p.warranty + (num(p.warranty) === 1 ? ' Month' : ' Months') + ' Warranty' : ''].filter(Boolean).join('\n'), sku: p.sku || '', unit: measureUnit(p), qty: 1, regularPrice: customerPrice, price: customerPrice };
+};
 function qdBlank(type) {
   const o = S(), inv = type === 'invoice', t = inv ? 'invoice' : 'quotation';
   const until = new Date(); until.setDate(until.getDate() + 15);
@@ -1332,7 +1334,7 @@ function qdHTML(d) {
     <div class="qd-bt"><h3>BILL TO:</h3><h4>${esc(d.billName)}</h4>${line(QD_SVG.pin, qdNl(d.billAddress))}${line(QD_SVG.tel, esc(d.billPhone))}</div>
     <div class="qd-meta"><div><b>${esc(d.dateLabel)}</b><span>${esc(qdDate(d.date))}</span></div><div><b>${esc(d.m2Label)}</b><span>${esc(m2)}</span></div><div><b>${esc(d.numLabel)}</b><span>${esc(d.no)}</span></div></div>
   </div>
-  <table class="qd-it"><thead><tr><th>#</th><th class="qd-d">DESCRIPTION</th><th style="width:7.3%">QTY</th><th style="width:13.8%">NORMAL<br>PRICE (${cur})</th><th style="width:13.8%">DISCOUNT<br>PRICE (${cur})</th><th style="width:12.8%">TOTAL<br>(${cur})</th></tr></thead><tbody>${rows.join('')}</tbody></table>
+  <table class="qd-it"><thead><tr><th>#</th><th class="qd-d">DESCRIPTION</th><th style="width:7.3%">QTY</th><th style="width:13.8%">CUSTOMER<br>PRICE (${cur})</th><th style="width:13.8%">QUOTED<br>PRICE (${cur})</th><th style="width:12.8%">TOTAL<br>(${cur})</th></tr></thead><tbody>${rows.join('')}</tbody></table>
   <div class="qd-bottom" style="grid-template-columns:${cols}">
     <div class="qd-tc"><h5>${QD_SVG.doc}${q ? 'Terms &amp; Conditions:' : 'TERMS &amp; CONDITIONS'}</h5><ul>${qdLines(d.terms).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>
     ${bank}
@@ -1474,7 +1476,7 @@ const qeF = (label, key, o = {}) => {
 function qeItemsHTML() {
   return qe.d.items.map((it, i) => `<div class="qe-item"><div class="qe-itop">Item ${i + 1}<button type="button" data-act="qeDel" data-id="${i}">Remove</button></div>
 <textarea data-in="qei" data-n="${i}" data-f="name" rows="3" placeholder="Item description${qe.d.type === 'invoice' ? '' : ' (first line is shown in bold)'}">${esc(it.name)}</textarea>
-<div class="qe-row3"><label class="qe-l">Qty (${esc(measureSymbol(it.unit || 'each'))})<input type="number" min="0" step="any" data-in="qei" data-n="${i}" data-f="qty" value="${esc(it.qty)}"></label><label class="qe-l">Retail price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="regularPrice" value="${esc(it.regularPrice)}"></label><label class="qe-l">Quotation price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="price" value="${esc(it.price)}"></label></div></div>`).join('') || '<div class="qe-note">No items yet. Add an item or choose a product below.</div>';
+<div class="qe-row3"><label class="qe-l">Qty (${esc(measureSymbol(it.unit || 'each'))})<input type="number" min="0" step="any" data-in="qei" data-n="${i}" data-f="qty" value="${esc(it.qty)}"></label><label class="qe-l">Customer price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="regularPrice" value="${esc(it.regularPrice)}"></label><label class="qe-l">Quotation price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="price" value="${esc(it.price)}"></label></div></div>`).join('') || '<div class="qe-note">No items yet. Add an item or choose a product below.</div>';
 }
 function qeForm() {
   const panel = $('#qePanel'); if (!panel || !qe) return;
@@ -1516,7 +1518,7 @@ I.qeCust = v => {
   if (!qe) return; const c = cust(v); qe.d.customerId = v; qe.dirty = true;
   qe.d.items.forEach(item => {
     const p = item.pid && prod(item.pid);
-    if (p) { item.regularPrice = num(p.price); item.price = qdCustomerPrice(p, c); }
+    if (p) { const customerPrice = qdCustomerPrice(p, c); item.regularPrice = customerPrice; item.price = customerPrice; }
   });
   if (c) { Object.assign(qe.d, { billName: c.name || '', billPhone: c.phone || '', billAddress: c.address || '' }); ['billName', 'billPhone', 'billAddress'].forEach(k => { const e = document.querySelector(`#qePanel [data-k="${k}"]`); if (e) e.value = qe.d[k]; }); }
   qeForm(); qeRender();
