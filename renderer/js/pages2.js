@@ -1063,8 +1063,9 @@ function qdEnsureStyle() {
 }
 
 /* ---- document data ---- */
-const qdItem = p => p
-  ? { pid: p.id, name: [p.name, p.sku ? 'Product Code: ' + p.sku : '', num(p.warranty) > 0 ? p.warranty + (num(p.warranty) === 1 ? ' Month' : ' Months') + ' Warranty' : ''].filter(Boolean).join('\n'), sku: p.sku || '', unit: measureUnit(p), qty: 1, regularPrice: num(p.price), price: num(p.price) }
+const qdCustomerPrice = (p, customer) => customer?.type === 'Wholesale' && num(p?.wholesale) > 0 ? num(p.wholesale) : num(p?.price);
+const qdItem = (p, customer) => p
+  ? { pid: p.id, name: [p.name, p.sku ? 'Product Code: ' + p.sku : '', num(p.warranty) > 0 ? p.warranty + (num(p.warranty) === 1 ? ' Month' : ' Months') + ' Warranty' : ''].filter(Boolean).join('\n'), sku: p.sku || '', unit: measureUnit(p), qty: 1, regularPrice: num(p.price), price: qdCustomerPrice(p, customer) }
   : { pid: '', name: '', sku: '', unit: 'each', qty: 1, regularPrice: 0, price: 0 };
 function qdBlank(type) {
   const o = S(), inv = type === 'invoice', t = inv ? 'invoice' : 'quotation';
@@ -1294,7 +1295,7 @@ function qeForm() {
   <div class="qe-row2">${qeF('Logo width (px)', 'logoW', { type: 'number' })}${qeF('Logo height (px)', 'logoH', { type: 'number' })}</div>
   <div class="qe-imgs">${imgBtn('docLogo', 'logo')}${imgBtn('docBulb', 'header image')}${imgBtn('docSign', 'signature')}</div>
   <p class="qe-note">Logo position and size are saved with this document. Images are reused on every document. With no logo chosen, the logo from Settings is used. Position and size are measured in A4 preview pixels.</p></fieldset>
-<fieldset class="qe-fs"><legend>Customer</legend><label class="qe-l">Saved customer<select data-in="qeCust"><option value="">Walk-in / type below</option>${custOpts}</select></label>${qeF('Bill to name', 'billName')}${qeF('Address', 'billAddress', { area: 1 })}${qeF('Phone', 'billPhone')}</fieldset>
+<fieldset class="qe-fs"><legend>Customer</legend><label class="qe-l">Saved customer<select data-in="qeCust" data-commit="change"><option value="">Walk-in / type below</option>${custOpts}</select></label>${qeF('Bill to name', 'billName')}${qeF('Address', 'billAddress', { area: 1 })}${qeF('Phone', 'billPhone')}</fieldset>
 <fieldset class="qe-fs"><legend>${q ? 'Quotation' : 'Invoice'} details</legend>
   <div class="qe-row2">${qeF('Date', 'date', { type: 'date' })}${qeF(q ? 'Quote #' : 'Invoice #', 'no')}</div>
   <div class="qe-row2">${q ? qeF('Valid until', 'validUntil', { type: 'date' }) : qeF('PO number', 'poNumber')}${qeF('Label of this field', 'm2Label')}</div></fieldset>
@@ -1316,8 +1317,12 @@ I.qe = (v, el) => { if (!qe) return; qe.d[el.dataset.k] = v; qe.dirty = true; qe
 I.qei = (v, el) => { if (!qe) return; const it = qe.d.items[+el.dataset.n], f = el.dataset.f; if (!it) return; it[f] = f === 'name' ? v : num(v); qe.dirty = true; qeRender(); };
 I.qeCust = v => {
   if (!qe) return; const c = cust(v); qe.d.customerId = v; qe.dirty = true;
+  qe.d.items.forEach(item => {
+    const p = item.pid && prod(item.pid);
+    if (p) { item.regularPrice = num(p.price); item.price = qdCustomerPrice(p, c); }
+  });
   if (c) { Object.assign(qe.d, { billName: c.name || '', billPhone: c.phone || '', billAddress: c.address || '' }); ['billName', 'billPhone', 'billAddress'].forEach(k => { const e = document.querySelector(`#qePanel [data-k="${k}"]`); if (e) e.value = qe.d[k]; }); }
-  qeRender();
+  qeForm(); qeRender();
 };
 document.addEventListener('change', async e => {                 // company images (logo / header image / signature)
   const k = e.target?.dataset?.qimg, f = e.target?.files?.[0]; if (!k || !f) return;
@@ -1335,7 +1340,7 @@ A.qeTab = type => {
 A.qeAddItem = () => { qe.d.items.push(qdItem()); qe.dirty = true; $('#qeItems').innerHTML = qeItemsHTML(); qeRender(); const t = document.querySelectorAll('#qeItems textarea'); t[t.length - 1]?.focus(); };
 A.qeAddProduct = () => {
   const sel = $('#qeProd'), p = prod(sel?.value); if (!p) return toast('Choose a product first', 'err');
-  qe.d.items.push(qdItem(p)); qe.dirty = true; sel.value = ''; $('#qeItems').innerHTML = qeItemsHTML(); qeRender();
+  qe.d.items.push(qdItem(p, cust(qe.d.customerId))); qe.dirty = true; sel.value = ''; $('#qeItems').innerHTML = qeItemsHTML(); qeRender();
 };
 A.qeDel = n => { qe.d.items.splice(+n, 1); qe.dirty = true; $('#qeItems').innerHTML = qeItemsHTML(); qeRender(); };
 A.qePrint = () => qdPrint(qe.d);
