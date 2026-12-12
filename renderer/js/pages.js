@@ -58,6 +58,12 @@ A.dashMonth = () => { df = { from: monthStart(), to: ymd() }; P.dashboard(); };
 
 /* ================= POINT OF SALE ================= */
 let cart = [], ps = { q: '', cat: '', cust: '', customerPhone: '', customerName: '', customerReady: false, phonePadOpen: false, customerMessage: '', dType: 'amt', dVal: 0, m1: 'Cash', a1: '', m2: '', a2: '', adjustmentId: '', adjustmentReason: '' };
+const isWholesaleCustomer = customer => String(customer?.type || '').trim().toLowerCase() === 'wholesale';
+const salePriceForCustomer = (product, customer = (ps.cust ? cust(ps.cust) : null)) => isWholesaleCustomer(customer) && num(product?.wholesale) > 0 ? num(product.wholesale) : num(product?.price);
+function applyCustomerPriceTier(customer = (ps.cust ? cust(ps.cust) : null)) {
+  if (ps.adjustmentId) return;
+  cart.forEach(item => { const product = prod(item.pid); if (product) item.price = salePriceForCustomer(product, customer); });
+}
 if (window.posApi) {
   window.posApi.onCustomerPhoneInput(phone => {
     if (ps.customerReady) return;
@@ -88,7 +94,7 @@ function saleUnitFloor(item, product, customer = ps.cust ? cust(ps.cust) : null)
   const wholesale = num(product?.wholesale);
   // A configured wholesale tier remains valid when it is below the retail
   // minimum, but it cannot be discounted further or sold below cost.
-  if (customer?.type === 'Wholesale' && wholesale > 0 && (cost === null || wholesale >= cost) && wholesale < floor && Math.abs(num(item.price) - wholesale) < 0.005) return wholesale;
+  if (isWholesaleCustomer(customer) && wholesale > 0 && (cost === null || wholesale >= cost) && wholesale < floor && Math.abs(num(item.price) - wholesale) < 0.005) return wholesale;
   return floor;
 }
 function saleCostAssessment(items, totals) {
@@ -182,8 +188,8 @@ A.lookupCustomer = () => {
   const phone = String(ps.customerPhone || '').trim(), digits = normalizedPhone(phone);
   if (digits.length < 7) return toast('Enter a valid phone number (at least 7 digits)', 'err');
   const match = db.customers.find(c => normalizedPhone(c.phone) === digits);
-  if (match) { ps.cust = match.id; ps.customerReady = true; ps.phonePadOpen = false; ps.customerName = ''; ps.customerMessage = ''; P.pos(); return; }
-  ps.cust = ''; ps.customerReady = false; ps.customerName = ''; ps.customerMessage = 'No customer found.'; P.pos();
+  if (match) { ps.cust = match.id; ps.customerReady = true; ps.phonePadOpen = false; ps.customerName = ''; ps.customerMessage = ''; applyCustomerPriceTier(); P.pos(); return; }
+  ps.cust = ''; ps.customerReady = false; ps.customerName = ''; ps.customerMessage = 'No customer found.'; applyCustomerPriceTier(null); P.pos();
   modal('Register new customer', `<p class="mut">No customer is registered with ${esc(phone)}. Add their name to create a customer profile.</p><label class="f"><span>Customer name</span><input data-in="posCustomerName" autocomplete="name" placeholder="Customer name"></label>`, `<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" data-act="registerPosCustomer">Register customer</button>`);
   document.querySelector('[data-in="posCustomerName"]')?.focus();
 };
@@ -196,14 +202,14 @@ A.registerPosCustomer = () => {
     const customer = { id: uid(), name, phone, type: 'Retail', balance: 0 };
     db.customers.push(customer); ps.cust = customer.id; log('customer created', `${name} ${phone}`); save();
   }
-  ps.customerReady = true; ps.phonePadOpen = false; ps.customerName = ''; ps.customerMessage = ''; if(ps.adjustmentId)ps.cust=db.sales.find(s=>s.id===ps.adjustmentId)?.customerId||''; closeTop(); P.pos(); if (ps.adjustmentCustomerPending) A.completeSaleAdjustment(ps.adjustmentId);
+  ps.customerReady = true; ps.phonePadOpen = false; ps.customerName = ''; ps.customerMessage = ''; if(ps.adjustmentId)ps.cust=db.sales.find(s=>s.id===ps.adjustmentId)?.customerId||''; applyCustomerPriceTier(); closeTop(); P.pos(); if (ps.adjustmentCustomerPending) A.completeSaleAdjustment(ps.adjustmentId);
 };
-A.changePosCustomer = () => { ps.customerReady = false; ps.phonePadOpen = true; ps.customerPhone = ''; ps.customerName = ''; ps.customerMessage = ''; P.pos(); document.querySelector('[data-in="posPhone"]')?.focus(); };
+A.changePosCustomer = () => { ps.cust = ''; ps.customerReady = false; ps.phonePadOpen = true; ps.customerPhone = ''; ps.customerName = ''; ps.customerMessage = ''; applyCustomerPriceTier(null); P.pos(); document.querySelector('[data-in="posPhone"]')?.focus(); };
 function drawGrid() {
   const q = ps.q.toLowerCase();
   let list;
   list = db.products.filter(p => p.active !== false && (!ps.cat || p.category === ps.cat) && (!q || (p.name + p.sku + p.barcode + (p.model || '')).toLowerCase().includes(q)));
-  $('#grid').innerHTML = list.map(p => `<div class="pc" data-act="addProd" data-id="${p.id}"><b>${esc(p.name)}</b><div class="pr">${money(p.price)} / ${esc(measureSymbol(measureUnit(p)))}</div><small class="${stockOf(p) <= 0 ? 'b-bad badge' : 'mut'}">Stock: ${stockOf(p)} ${esc(measureSymbol(measureUnit(p)))}${p.tracked ? ' · IMEI' : ''}</small></div>`).join('') || '<div class="empty">No products. Add some in Products.</div>';
+  $('#grid').innerHTML = list.map(p => `<div class="pc" data-act="addProd" data-id="${p.id}"><b>${esc(p.name)}</b><div class="pr">${money(salePriceForCustomer(p))} / ${esc(measureSymbol(measureUnit(p)))}</div><small class="${stockOf(p) <= 0 ? 'b-bad badge' : 'mut'}">Stock: ${stockOf(p)} ${esc(measureSymbol(measureUnit(p)))}${p.tracked ? ' · IMEI' : ''}</small></div>`).join('') || '<div class="empty">No products. Add some in Products.</div>';
 }
 function drawCart() {
   $('#lines').innerHTML = cart.length ? cart.map((i, n) => {
@@ -247,7 +253,7 @@ function addToCart(p, dev) {
   if (ex) ex.qty = POS_MEASUREMENTS.round(ex.qty + step); else pushLine(p, null, step);
   drawCart();
 }
-function pushLine(p, d, quantity = 1) { const cost = resolvedCost(p, d), unit = measureUnit(p); cart.push({ pid: p.id, name: p.name, unit, saleUnit: unit, qty: quantity, price: ps.cust && cust(ps.cust)?.type === 'Wholesale' && p.wholesale ? p.wholesale : p.price, disc: 0, cost: cost.value, dev: d ? d.id : null, imei: d ? d.imei : '', warrantyM: p.warranty || 0 }); drawCart(); }
+function pushLine(p, d, quantity = 1) { const cost = resolvedCost(p, d), unit = measureUnit(p); cart.push({ pid: p.id, name: p.name, unit, saleUnit: unit, qty: quantity, price: salePriceForCustomer(p), disc: 0, cost: cost.value, dev: d ? d.id : null, imei: d ? d.imei : '', warrantyM: p.warranty || 0 }); drawCart(); }
 A.pickDev = id => { const [pid, did] = id.split('|'), p = prod(pid); pushLine(p, p.devs.find(d => d.id === did)); closeTop(); $('#scan')?.focus(); };
 A.addProd = id => { addToCart(prod(id)); $('#scan')?.focus(); };
 A.qtyP = n => { const i = cart[+n], p = prod(i.pid), unit = measureUnit(p), step = POS_MEASUREMENTS.convert(1, i.saleUnit || unit, unit), orig = ps.adjustmentId ? db.sales.find(s=>s.id===ps.adjustmentId)?.items.find(x=>x.pid===i.pid&&!x.dev)?.qty||0 : 0; if (i.qty + step > p.stock + orig + 1e-9) return toast('Not enough stock', 'err'); i.qty = POS_MEASUREMENTS.round(i.qty + step); drawCart(); };
