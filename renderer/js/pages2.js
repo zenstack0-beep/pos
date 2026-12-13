@@ -812,7 +812,7 @@ P.settings = async () => {
   const f = (k, l, t = 'text') => `<label class="f"><span>${l}</span><input data-in="set" data-n="${k}" type="${t}" value="${esc(s[k])}"></label>`;
   const lic = licenseInfo ? `<p class="mut">Status: <b>${licenseInfo.type === 'permanent' ? 'Permanent' : licenseInfo.active ? `${licenseInfo.type === 'trial' ? '24-hour trial' : licenseInfo.type === 'monthly' ? '30-day license' : '7-day license'} · expires ${dt(licenseInfo.expiresAt)}` : 'Expired'}</b></p>` : '<p class="mut">License management is available in the desktop app.</p>';
   view(`${hdr('Settings & Backup')}<div class="grid2"><div class="card"><h3>Business identity & receipts</h3><div class="fg">${f('business', 'Business / POS name')}${f('tagline', 'Slogan / tagline')}${f('description', 'Business description')}${f('phone', 'Phone')}${f('address', 'Address')}${f('email', 'Email')}${f('currency', 'Currency symbol')}<div class="f full"><span>Business logo</span><div style="display:flex;align-items:center;gap:12px"><img ${s.logoData ? `src="${esc(s.logoData)}"` : ''} alt="Logo preview" style="width:56px;height:56px;object-fit:contain;background:#fff;border-radius:8px"><button class="btn" data-act="pickLogo">Choose logo…</button>${s.logoData ? '<button class="btn btn-d" data-act="removeLogo">Remove</button>' : ''}</div></div><div class="f full"><span>Authorized signature image (for quotation / invoice documents)</span><div style="display:flex;align-items:center;gap:12px">${s.signatureData ? `<img src="${esc(s.signatureData)}" alt="Signature preview" style="width:130px;height:48px;object-fit:contain;background:#fff;border:1px solid var(--bd);border-radius:6px">` : '<span class="mut">No signature saved</span>'}<button class="btn" data-act="pickSignature">Choose signature…</button>${s.signatureData ? '<button class="btn btn-d" data-act="removeSignature">Remove</button>' : ''}</div></div>${f('invPrefix', 'Invoice prefix')}${f('purPrefix', 'Purchase prefix')}${f('lowStock', 'Default low-stock level', 'number')}${f('maxDiscountPct', 'Max cashier discount %', 'number')}<label class="f"><span>Below-cost sale protection</span><select data-in="set" data-n="belowCostMode">${[['approval','Manager approval (recommended)'],['block','Strictly block below-cost sales'],['warning','Warn and require manager confirmation']].map(([x, label]) => `<option value="${x}" ${x === (s.belowCostMode || 'block') ? 'selected' : ''}>${label}</option>`).join('')}</select></label><p class="mut full sm">The warning uses the actual saved acquisition cost, final price after discounts, and expected loss. Cashiers cannot approve. Existing shops keep strict blocking until an owner changes this setting.</p>${f('payMethods', 'Payment methods (comma separated)')}${f('attendanceStart', 'Attendance start time', 'time')}<label class="f"><span>Invoice / receipt size</span><select data-in="set" data-n="receiptSize">${[['auto','Auto (fits any printer paper)'],['80','80 mm thermal'],['58','58 mm thermal'],['custom','Custom roll width'],['A4','A4 sheet'],['Letter','Letter sheet']].map(([x, label]) => `<option value="${x}" ${x == s.receiptSize ? 'selected' : ''}>${label}</option>`).join('')}</select></label>${f('footer', 'Receipt footer')}${f('returnPolicy', 'Return policy')}${f('warranty', 'Warranty text')}</div></div>
-<div class="card"><h3>Appearance</h3><div class="fg"><label class="f"><span>Theme colour</span><input type="color" data-in="set" data-n="accent" value="${s.accent}" style="height:40px"></label><label class="f ck"><input type="checkbox" data-in="set" data-n="dark" ${s.dark ? 'checked' : ''}> Dark mode</label></div><br><h3>Customer display</h3><p class="mut">Show the live basket, discounts, tax and total in a separate customer-facing window.</p><label class="f ck"><input type="checkbox" data-in="customerDisplay" ${s.customerDisplay ? 'checked' : ''}> Enable customer display</label><br><button class="btn btn-p" data-act="openCustomerDisplay" ${s.customerDisplay ? '' : 'disabled'}>Open customer display</button><br><br><h3>License</h3>${lic}<form id="licenseSettings" class="fg"><label class="f"><span>License key</span><input name="key" autocomplete="off" required placeholder="Enter license key"></label><button class="btn btn-p" type="submit">Activate license</button></form><br><h3>Data</h3><p class="mut sm">Data file: ${esc(dp || 'browser storage')}</p><button class="btn" data-act="exportAll">Export all data (JSON)</button> <button class="btn" data-act="importAll">Import data (JSON)</button><br><br><button class="btn" data-act="demo">Load demo data</button> <button class="btn" data-act="rmDemo">Remove demo data</button></div></div><br><div class="card"><h3>System update</h3><p class="mut">Updates are checked and downloaded only when you choose Check for updates. Screen updates are verified before they are offered; choose Restart to apply update when you are ready. Desktop app updates are installed only after you choose Install and restart. Your shop data stays on this computer.</p><label class="f full"><span>Update server URL</span><input id="updateManifestUrl" type="url" placeholder="https://pos360live.vercel.app/updates/latest.json" value="${esc(s.updateManifestUrl || '')}"></label><br><button class="btn" data-act="checkUpdate">Check for updates</button> <button class="btn btn-p" id="applyUiUpdateBtn" data-act="applyUiUpdate" hidden>Restart to apply update</button> <button class="btn btn-p" data-act="installUpdate" hidden>Install and restart</button><div id="updateStatus" class="mut sm" style="margin-top:10px"></div></div><br><div class="card"><h3>Backup & Restore</h3>${bk}</div>`);
+<div class="card"><h3>Appearance</h3><div class="fg"><label class="f"><span>Theme colour</span><input type="color" data-in="set" data-n="accent" value="${s.accent}" style="height:40px"></label><label class="f ck"><input type="checkbox" data-in="set" data-n="dark" ${s.dark ? 'checked' : ''}> Dark mode</label></div><br><h3>Customer display</h3><p class="mut">Show the live basket, discounts, tax and total in a separate customer-facing window.</p><label class="f ck"><input type="checkbox" data-in="customerDisplay" ${s.customerDisplay ? 'checked' : ''}> Enable customer display</label><br><button class="btn btn-p" data-act="openCustomerDisplay" ${s.customerDisplay ? '' : 'disabled'}>Open customer display</button><br><br><h3>License</h3>${lic}<form id="licenseSettings" class="fg"><label class="f"><span>License key</span><input name="key" autocomplete="off" required placeholder="Enter license key"></label><button class="btn btn-p" type="submit">Activate license</button></form><br><h3>Data</h3><p class="mut sm">Data file: ${esc(dp || 'browser storage')}</p><button class="btn" data-act="exportAll">Export all data (JSON)</button> <button class="btn" data-act="importAll">Import data (JSON)</button><br><br><button class="btn" data-act="demo">Load demo data</button> <button class="btn" data-act="rmDemo">Remove demo data</button><br><br><button class="btn btn-d" data-act="resetData">Reset all data to defaults</button><p class="mut sm">Permanently clears products, transactions, stock, settings, and all other shop records. User accounts and passwords are kept. A backup is required before reset.</p></div></div><br><div class="card"><h3>System update</h3><p class="mut">Updates are checked and downloaded only when you choose Check for updates. Screen updates are verified before they are offered; choose Restart to apply update when you are ready. Desktop app updates are installed only after you choose Install and restart. Your shop data stays on this computer.</p><label class="f full"><span>Update server URL</span><input id="updateManifestUrl" type="url" placeholder="https://pos360live.vercel.app/updates/latest.json" value="${esc(s.updateManifestUrl || '')}"></label><br><button class="btn" data-act="checkUpdate">Check for updates</button> <button class="btn btn-p" id="applyUiUpdateBtn" data-act="applyUiUpdate" hidden>Restart to apply update</button> <button class="btn btn-p" data-act="installUpdate" hidden>Install and restart</button><div id="updateStatus" class="mut sm" style="margin-top:10px"></div></div><br><div class="card"><h3>Backup & Restore</h3>${bk}</div>`);
   const phoneField = $('[data-in="set"][data-n="phone"]')?.closest('.f');
   phoneField?.insertAdjacentHTML('afterend', `${f('phone2', 'Additional phone (optional)')}<div class="f full"><small class="mut">The additional business phone appears beside the main number on invoices and receipts.</small></div>`);
   const receiptSizeField = $('[data-in="set"][data-n="receiptSize"]')?.closest('.f');
@@ -869,6 +869,87 @@ const cfgForMain = () => ({ dir: S().backupDir, time: S().backupTime || '02:00',
 A.backupNow = async () => { await flush(); const r = await window.posApi.backupNow(); if (r.ok) toast('Backup verified: ' + r.file); else toast('Backup FAILED: ' + r.error, 'err'); P.settings(); };
 A.restoreBk = async () => { if (!(await confirmDlg('Restoring REPLACES all current data with the backup. A safety copy of current data is saved first. Continue?', 'Restore'))) return; await flush(); const r = await window.posApi.restore(); if (r.cancelled) return; if (r.error) return toast(r.error, 'err'); log('restore', 'database restored'); await loadDB(); toast('Restore complete'); location.reload(); };
 A.exportAll = () => download(`TheSmartPOS_${ymd()}.json`, JSON.stringify(db), 'application/json');
+function requestResetPassword() {
+  return new Promise(resolve => {
+    const ov = modal('Confirm your password', '<p>Enter your current system password to reset shop data.</p><form id="resetPasswordForm"><label class="f"><span>System password</span><input id="resetSystemPassword" type="password" autocomplete="current-password" required></label><p id="resetPasswordError" class="mut sm" role="alert"></p></form>', '<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" id="verifyResetPassword">Verify password</button>');
+    let settled = false;
+    const finish = value => { if (settled) return; settled = true; ov.remove(); resolve(value); };
+    ov.addEventListener('click', event => {
+      if (event.target.closest('[data-act="closeModal"]')) { event.preventDefault(); event.stopPropagation(); finish(false); }
+    }, true);
+    const form = ov.querySelector('#resetPasswordForm'), input = ov.querySelector('#resetSystemPassword');
+    const verifyPassword = async event => {
+      event?.preventDefault();
+      if (!form.reportValidity()) return;
+      const button = ov.querySelector('#verifyResetPassword'), error = ov.querySelector('#resetPasswordError');
+      button.disabled = true; error.textContent = '';
+      try {
+        let valid = false;
+        if (LIVE_WEB) {
+          const response = await fetch('/api/auth?mode=verify-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ password: input.value }) });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Password could not be verified.');
+          valid = result.ok === true;
+        } else {
+          const user = db.users.find(item => item.id === me?.id && item.active);
+          valid = !!user && await hashPw(user.username, input.value) === user.hash;
+        }
+        if (!valid) { error.textContent = 'Password is incorrect. Try again.'; button.disabled = false; input.focus(); return; }
+        finish(true);
+      } catch (err) { error.textContent = err.message || 'Password could not be verified. Try again.'; button.disabled = false; input.focus(); }
+    };
+    form.addEventListener('submit', verifyPassword);
+    ov.querySelector('#verifyResetPassword').addEventListener('click', verifyPassword);
+  });
+}
+A.resetData = async () => {
+  if (!(await requestResetPassword())) return;
+  if (LIVE_WEB) {
+    if (!navigator.onLine) return toast('Connect to the internet before resetting shared shop data.', 'err');
+    await refreshCloudThenSync();
+    if (cloudLastError) return toast(`Reset stopped: cloud data could not be checked (${cloudLastError}).`, 'err');
+    for (let attempt = 0; attempt < 30 && (cloudSyncBusy || cloudMutationId); attempt++) {
+      if (!cloudSyncBusy && cloudMutationId) await syncCloud();
+      if (cloudMutationId || cloudSyncBusy) await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (cloudSyncBusy || cloudMutationId) return toast('Reset stopped: pending cloud changes could not be safely synchronized. Try again when the connection is stable.', 'err');
+  }
+  const userCount = Array.isArray(db.users) ? db.users.length : 0;
+  const confirmText = `This will permanently delete all products, stock, transactions, customers, suppliers, payroll, settings, and other shop records. ${userCount} user account${userCount === 1 ? '' : 's'} (including the username and password credentials) will be kept. This cannot be undone. Continue?`;
+  if (!(await confirmDlg(confirmText, 'Continue to backup'))) return;
+
+  try {
+    const snapshot = JSON.stringify(db);
+    if (!snapshot || !Array.isArray(JSON.parse(snapshot).users)) throw new Error('The current data could not be verified.');
+    if (window.posApi) {
+      await window.posApi.save(db);
+      const backup = await window.posApi.backupNow();
+      if (!backup?.ok) throw new Error(`Safety backup failed${backup?.error ? `: ${backup.error}` : '.'}`);
+    } else {
+      download(`TheSmartPOS_before_reset_${ymd()}.json`, JSON.stringify(JSON.parse(snapshot), null, 2), 'application/json');
+      if (!(await confirmDlg('A verified safety backup was downloaded. Confirm that you saved it before clearing the shop data.', 'I saved the backup'))) return;
+    }
+
+    const users = JSON.parse(JSON.stringify(db.users || []));
+    db = defaults();
+    db.users = users;
+    if (window.posApi) await window.posApi.save(db);
+    else {
+      localStorage.setItem(LS_KEY, JSON.stringify(db));
+      if (LIVE_WEB) {
+        cloudMutationId = uid();
+        localStorage.setItem(LS_KEY + ':pending', JSON.stringify({ revision: cloudRevision, mutationId: cloudMutationId }));
+        for (let attempt = 0; attempt < 30 && cloudMutationId; attempt++) {
+          if (!cloudSyncBusy) await syncCloud();
+          if (cloudMutationId) await new Promise(resolve => setTimeout(resolve, 300));
+        }
+      }
+    }
+    applyTheme(); syncBranding();
+    if (typeof nav === 'function' && me) nav(current);
+    toast(LIVE_WEB && cloudMutationId ? 'Shop data reset on this device. Cloud sync is pending; keep this app open while connected.' : 'Shop data reset to defaults. User accounts and passwords were kept.');
+  } catch (error) { toast(`Reset stopped: ${error.message || 'could not save the reset.'}`, 'err'); }
+};
 A.importAll = () => pickFile('.json', async txt => { try { const d = JSON.parse(txt); if (!Array.isArray(d.products) || !d.settings) throw 0; if (!(await confirmDlg('Replace ALL current data with this file?'))) return; db = d; await flush(); location.reload(); } catch { toast('Not a valid backup file', 'err'); } });
 A.demo = async () => {
   if (!(await confirmDlg('Add demo products, suppliers and customers (marked as demo, removable)?'))) return;

@@ -264,6 +264,15 @@ module.exports = async (req,res) => {
       // so new-shop activation needs only the one handoff round trip.
       return json(res,200,{ok:true,user:publicUser(user),license:billingView,siteBranding:{favicon:siteBrand.favicon,logo:siteBrand.logo},data:snapshot.data,revision:snapshot.revision});
     }
+    if (mode === 'verify-password') {
+      const s = session(req);
+      if (!s) return json(res,401,{error:'Please sign in again'});
+      const tid = tenantId(s);
+      if (!hostTenant || hostTenant._id !== tid) return json(res,403,{error:'Session does not belong to this shop',code:'TENANT_HOST_MISMATCH'});
+      const user = await users.findOne({id:s.userId,tenantId:tid,active:true});
+      if (!user || (s.sessionVersion||0)!==(user.sessionVersion||0) || !await verify(String(req.body?.password||''),user.hash)) return json(res,401,{error:'Password is incorrect. Enter your current password to continue.'});
+      return json(res,200,{ok:true});
+    }
     if (mode === 'staff') {
       const s = session(req);
       if (!s) return json(res,401,{error:'Please sign in again'});
