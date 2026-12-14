@@ -1686,7 +1686,8 @@ const IV_MULTI_PAGE_CSS = `.qd.qd-multipage{height:auto;min-height:0;overflow:vi
 .qd-multipage .qd-ty{position:static;width:250px;margin:18px 30px 18px auto}
 .qd-multipage .qd-ft{position:static;margin-top:14px;break-inside:avoid;page-break-inside:avoid}`;
 const IV_PREVIEW_CSS = `.iv-preview-scroll{display:flex;justify-content:center;align-items:flex-start;width:100%;height:100%;min-height:0;overflow:auto;overscroll-behavior:contain;background:#edf0f5;border-radius:8px;padding:12px}
-.iv-preview-fit{width:794px;flex:0 0 auto;zoom:var(--iv-preview-zoom,.65);transform-origin:top center}
+.iv-preview-fit{position:relative;flex:0 0 auto}
+.iv-preview-scale{position:absolute;left:50%;top:0;width:794px;transform:translateX(-50%) scale(var(--iv-preview-scale,.65));transform-origin:top center}
 .qd.qd-multipage.iv-preview-document{min-height:1122px;box-shadow:0 3px 14px #10182824}`;
 const ivClamp = (v, lo, hi) => Math.min(hi, Math.max(lo, num(v)));
 const ivIsBiz = () => S().invoiceStyle !== 'receipt';
@@ -1708,17 +1709,24 @@ const invoiceDesign = () => qdBlank('invoice');
 /* Business invoice as shown on screen (sales window, reprint preview). It carries its own CSS. */
 function businessInvoiceHTML(s) {
   const doc = invoiceFromDocumentTemplate(s, invoiceDesign()).replace('<div class="qd"', '<div class="qd qd-multipage iv-preview-document"');
-  return `<style>${qdFontCss()}${QD_CSS}${IV_CATALOG_CSS}${IV_MULTI_PAGE_CSS}${IV_PREVIEW_CSS}</style><div class="iv-preview-scroll"><div class="iv-preview-fit">${doc}</div></div>`;
+  return `<style>${qdFontCss()}${QD_CSS}${IV_CATALOG_CSS}${IV_MULTI_PAGE_CSS}${IV_PREVIEW_CSS}</style><div class="iv-preview-scroll"><div class="iv-preview-fit"><div class="iv-preview-scale">${doc}</div></div></div>`;
 }
 
 function ivFitSalePreview(overlay) {
-  const viewport = overlay?.querySelector('.iv-preview-scroll'), fit = viewport?.querySelector('.iv-preview-fit');
-  if (!viewport || !fit) return;
+  const viewport = overlay?.querySelector('.iv-preview-scroll'), fit = viewport?.querySelector('.iv-preview-fit'), page = fit?.querySelector('.qd');
+  const scaled = fit?.querySelector('.iv-preview-scale');
+  if (!viewport || !fit || !page || !scaled) return;
+  const modalBox = overlay.querySelector('.modal'), body = overlay.querySelector('.mb'), footer = overlay.querySelector('.mf');
+  if (modalBox) { modalBox.style.display = 'flex'; modalBox.style.flexDirection = 'column'; modalBox.style.overflow = 'hidden'; }
+  if (body) { body.style.display = 'flex'; body.style.flexDirection = 'column'; body.style.flex = '1 1 auto'; body.style.minHeight = '0'; body.style.overflow = 'hidden'; }
+  if (footer) { footer.style.flex = '0 0 auto'; footer.style.position = 'sticky'; footer.style.bottom = '0'; }
   const resize = () => {
     const widthScale = (viewport.clientWidth - 24) / 794;
     const heightScale = (viewport.clientHeight - 24) / 1122;
     const scale = Math.max(0.25, Math.min(1, widthScale, heightScale));
-    fit.style.setProperty('--iv-preview-zoom', scale.toFixed(3));
+    scaled.style.setProperty('--iv-preview-scale', scale.toFixed(3));
+    fit.style.width = `${794 * scale}px`;
+    fit.style.height = `${Math.max(1122, page.scrollHeight) * scale}px`;
   };
   resize();
   if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(viewport);
