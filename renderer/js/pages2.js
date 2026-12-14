@@ -1685,6 +1685,9 @@ const IV_MULTI_PAGE_CSS = `.qd.qd-multipage{height:auto;min-height:0;overflow:vi
 .qd-multipage .qd-sig,.qd-multipage .qd-csig{position:static;display:inline-block;vertical-align:top;margin:28px 0 0 36px}
 .qd-multipage .qd-ty{position:static;width:250px;margin:18px 30px 18px auto}
 .qd-multipage .qd-ft{position:static;margin-top:14px;break-inside:avoid;page-break-inside:avoid}`;
+const IV_PREVIEW_CSS = `.iv-preview-scroll{display:flex;justify-content:center;align-items:flex-start;width:100%;height:100%;min-height:0;overflow:auto;overscroll-behavior:contain;background:#edf0f5;border-radius:8px;padding:12px}
+.iv-preview-fit{width:794px;flex:0 0 auto;zoom:var(--iv-preview-zoom,.65);transform-origin:top center}
+.qd.qd-multipage.iv-preview-document{min-height:1122px;box-shadow:0 3px 14px #10182824}`;
 const ivClamp = (v, lo, hi) => Math.min(hi, Math.max(lo, num(v)));
 const ivIsBiz = () => S().invoiceStyle !== 'receipt';
 let iv = null;                         // open design editor: { d: working copy, dirty }
@@ -1704,7 +1707,22 @@ const invoiceDesign = () => qdBlank('invoice');
 
 /* Business invoice as shown on screen (sales window, reprint preview). It carries its own CSS. */
 function businessInvoiceHTML(s) {
-  return `<style>${qdFontCss()}${QD_CSS}${IV_CATALOG_CSS}.iv-wrap{max-width:100%;overflow:auto}</style><div class="iv-wrap">${invoiceFromDocumentTemplate(s, invoiceDesign())}</div>`;
+  const doc = invoiceFromDocumentTemplate(s, invoiceDesign()).replace('<div class="qd"', '<div class="qd qd-multipage iv-preview-document"');
+  return `<style>${qdFontCss()}${QD_CSS}${IV_CATALOG_CSS}${IV_MULTI_PAGE_CSS}${IV_PREVIEW_CSS}</style><div class="iv-preview-scroll"><div class="iv-preview-fit">${doc}</div></div>`;
+}
+
+function ivFitSalePreview(overlay) {
+  const viewport = overlay?.querySelector('.iv-preview-scroll'), fit = viewport?.querySelector('.iv-preview-fit');
+  if (!viewport || !fit) return;
+  const resize = () => {
+    const widthScale = (viewport.clientWidth - 24) / 794;
+    const heightScale = (viewport.clientHeight - 24) / 1122;
+    const scale = Math.max(0.25, Math.min(1, widthScale, heightScale));
+    fit.style.setProperty('--iv-preview-zoom', scale.toFixed(3));
+  };
+  resize();
+  if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(viewport);
+  else window.addEventListener('resize', resize);
 }
 
 /* ---- printer & page setup: business invoice ---- */

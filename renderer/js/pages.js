@@ -335,7 +335,10 @@ A.completeSale = async (costApproval = null) => {
   closeTop();
   return A.completeSale(approval);
 };
-function showReceipt(s) { modal('Sale ' + s.no, receipt(s), `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="printSale" data-id="${s.id}">🖨 Print receipt</button>`); }
+function showReceipt(s) {
+  const wide = S().invoiceStyle !== 'receipt', ov = modal('Sale ' + s.no, receipt(s), `<button class="btn" data-act="closeModal">Close</button><button class="btn btn-p" data-act="printSale" data-id="${s.id}">🖨 Print receipt</button>`, wide);
+  if (wide) { ov.querySelector('.modal')?.classList.add('invoice-preview-modal'); ivFitSalePreview(ov); }
+}
 A.printSale = id => { const s = db.sales.find(x => x.id === id); if (s) printSaleDoc(s); };      // page size, margins and scaling come from Invoice → Printer & page setup (pages2.js)
 
 /* ================= SALES & RETURNS ================= */
@@ -350,7 +353,9 @@ function drawSales() {
 }
 I.sq = v => { sf.q = v; drawSales(); }; I.sfrom = v => { sf.from = v; drawSales(); }; I.sto = v => { sf.to = v; drawSales(); };
 A.viewSale = id => { const s = db.sales.find(x => x.id === id);
-  modal('Invoice ' + s.no, receipt(s), `<button class="btn" data-act="closeModal">Close</button>${isMgr() && s.status === 'done' ? `<button class="btn" data-act="adjustSale" data-id="${id}">Adjust bill</button><button class="btn btn-d" data-act="voidSale" data-id="${id}">Void</button>` : ''}${s.status === 'done' && (isMgr() || true) ? `<button class="btn" data-act="returnSale" data-id="${id}">Return items</button>` : ''}<button class="btn btn-p" data-act="printSale" data-id="${id}">🖨 Reprint</button>`); };
+  const wide = S().invoiceStyle !== 'receipt', ov = modal('Invoice ' + s.no, receipt(s), `<button class="btn" data-act="closeModal">Close</button>${isMgr() && s.status === 'done' ? `<button class="btn" data-act="adjustSale" data-id="${id}">Adjust bill</button><button class="btn btn-d" data-act="voidSale" data-id="${id}">Void</button>` : ''}${s.status === 'done' && (isMgr() || true) ? `<button class="btn" data-act="returnSale" data-id="${id}">Return items</button>` : ''}<button class="btn btn-p" data-act="printSale" data-id="${id}">🖨 Reprint</button>`, wide);
+  if (wide) { ov.querySelector('.modal')?.classList.add('invoice-preview-modal'); ivFitSalePreview(ov); }
+};
 // Adjustments are edited and completed from the regular POS cart.
 A.adjustSale = id => {
   const s = db.sales.find(x => x.id === id);
