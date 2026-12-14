@@ -1678,6 +1678,13 @@ const IV_FIELDS = [...QE_COMPANY, 'dateLabel', 'm2Label', 'numLabel', 'terms', '
 const IV_IMAGES = ['docLogo', 'docBulb', 'docSign'];
 const IV_PAPERS = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
 const IV_SHEET_CSS = '.iv-sheet{position:relative;overflow:hidden;background:#fff;box-sizing:border-box}.iv-fit{position:absolute;width:794px;height:1122px;transform-origin:0 0}';
+const IV_MULTI_PAGE_CSS = `.qd.qd-multipage{height:auto;min-height:0;overflow:visible;position:relative;zoom:var(--iv-zoom,1);left:var(--iv-offset-x,0);top:var(--iv-offset-y,0)}
+.qd-multipage .qd-it thead{display:table-header-group}
+.qd-multipage .qd-it tr{break-inside:avoid;page-break-inside:avoid}
+.qd-multipage .qd-bottom{break-inside:avoid;page-break-inside:avoid}
+.qd-multipage .qd-sig,.qd-multipage .qd-csig{position:static;display:inline-block;vertical-align:top;margin:28px 0 0 36px}
+.qd-multipage .qd-ty{position:static;width:250px;margin:18px 30px 18px auto}
+.qd-multipage .qd-ft{position:static;margin-top:14px;break-inside:avoid;page-break-inside:avoid}`;
 const ivClamp = (v, lo, hi) => Math.min(hi, Math.max(lo, num(v)));
 const ivIsBiz = () => S().invoiceStyle !== 'receipt';
 let iv = null;                         // open design editor: { d: working copy, dirty }
@@ -1714,14 +1721,23 @@ function bizSheetHTML(inner, preview) {      // the A4 design placed on the chos
   const c = bizPrintCfg(), left = `calc(${(c.ml + c.ox).toFixed(2)}mm + ${((c.pw - 794 * c.k) / 2).toFixed(2)}px)`;
   return `<div class="iv-sheet" style="width:${c.W}mm;height:${preview ? c.H : (c.H - 0.4).toFixed(1)}mm${preview ? ';box-shadow:0 6px 30px rgba(10,40,100,.25)' : ''}"><div class="iv-fit" style="left:${left};top:${(c.mt + c.oy).toFixed(2)}mm;transform:scale(${c.k})">${inner}</div></div>`;
 }
-function printBizDoc(inner, title) {
+function printBizDoc(inner, title, multiPage = false) {
   const c = bizPrintCfg();
+  if (multiPage) {
+    const doc = inner.replace('<div class="qd"', '<div class="qd qd-multipage"');
+    const css = qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_MULTI_PAGE_CSS +
+      `@page{size:${c.W}mm ${c.H}mm;margin:${c.mt}mm ${c.mr}mm ${c.mb}mm ${c.ml}mm}` +
+      `html,body{margin:0;padding:0;background:#fff;overflow:visible}` +
+      `.qd-multipage{--iv-zoom:${c.k};--iv-offset-x:${c.ox}px;--iv-offset-y:${c.oy}px}`;
+    return printHTML(doc, css, title || 'Invoice',
+      c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } });
+  }
   return printHTML(bizSheetHTML(inner, false), qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_SHEET_CSS + `@page{size:${c.W}mm ${c.H}mm;margin:0}html,body{margin:0;padding:0;background:#fff;overflow:hidden}`, title || 'Invoice',
     c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } });
 }
 /* Sale invoice / receipt print. Used by Sales & Returns and the sale-complete window. */
 function printSaleDoc(s) {
-  if (ivIsBiz()) return printBizDoc(invoiceFromDocumentTemplate(s, invoiceDesign()), s.no);
+  if (ivIsBiz()) return printBizDoc(invoiceFromDocumentTemplate(s, invoiceDesign()), s.no, true);
   const w = S().receiptSize;
   printHTML(receipt(s), '', s.no, w === 'A4' || w === 'Letter' ? { paperSize: w } : {});   // roll widths follow the printer; sheets pass the paper size
 }
