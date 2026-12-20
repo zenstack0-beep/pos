@@ -1255,7 +1255,7 @@ const qdFontCss = () => {
 };
 function qdEnsureStyle() {
   if (document.getElementById('qdStyle')) return;
-  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS + IV_CATALOG_CSS; document.head.appendChild(s);
+  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS + IV_CATALOG_CSS + QD_PAGE_CSS; document.head.appendChild(s);
 }
 
 /* ---- document data ---- */
@@ -1373,7 +1373,99 @@ function invoiceFromDocumentTemplate(sale, template) {
 }
 
 /* ---- print and PDF ---- */
-function qdPrint(d) { return printBizDoc(qdHTML(d), qdFileName(d)); }
+const QD_PAGE_CSS = `
+.qe-product-search{display:flex;align-items:center;gap:8px}.qe-product-search input{min-width:0;flex:1}
+.qd .qd-cont{display:flex;justify-content:space-between;gap:16px;color:var(--qd-accent-dark);font-size:18px;padding:24px 26px 16px;overflow-wrap:anywhere}
+.qd .qd-page-no{position:absolute;right:26px;bottom:20px;font-size:12px;color:var(--qd-accent-dark)}
+.qd .qd-page-no-final{top:5px;bottom:auto}
+.qd-preview-pages .qd + .qd{margin-top:16px}
+.qd.qd-flow{height:auto;min-height:1122px;overflow:visible}
+.qd.qd-flow .qd-it thead{display:table-header-group}
+.qd.qd-flow .qd-it tr{break-inside:avoid}
+.qd.qd-flow .qd-sig,.qd.qd-flow .qd-csig{position:static;display:inline-block;vertical-align:top;margin:24px 0 16px 36px}
+.qd.qd-flow .qd-ty{position:static;margin:0 26px 18px auto}
+.qd.qd-flow .qd-ft{position:relative;break-inside:avoid}
+`;
+
+// Measure actual A4 rows, including wrapped descriptions, for both preview and print.
+function qdPages(d) {
+  qdEnsureStyle();
+  const html = qdHTML(d);
+  const measure = document.createElement('div');
+  measure.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none';
+  measure.setAttribute('aria-hidden', 'true');
+  measure.innerHTML = html;
+  document.body.appendChild(measure);
+  try {
+    const first = measure.firstElementChild, table = first.querySelector('.qd-it');
+    const body = table.tBodies[0], rows = [...body.rows];
+    const tail = [...first.children].slice([...first.children].indexOf(table) + 1);
+    const bottom = node => node.getBoundingClientRect().bottom;
+    const closingFits = ([totals, ...rest]) => bottom(totals) + 4 <= Math.min(...rest.map(node => node.getBoundingClientRect().top));
+    if (closingFits(tail)) return { pages: [html] };
+    body.replaceChildren();
+    tail.forEach(node => node.remove());
+    const pages = [first];
+    const continuation = () => {
+      const page = first.cloneNode(false);
+      const heading = document.createElement('div');
+      heading.className = 'qd-cont';
+      heading.innerHTML = '<b>' + (d.type === 'invoice' ? 'INVOICE' : 'QUOTATION') + ' ' + esc(d.no || '') + '</b><span>Continued</span>';
+      const copy = table.cloneNode(false);
+      copy.append(table.tHead.cloneNode(true), document.createElement('tbody'));
+      page.append(heading, copy);
+      measure.appendChild(page); pages.push(page);
+      return page;
+    };
+    const rowsFit = (page, grid) => bottom(grid) + 43 <= bottom(page);
+    const flow = () => ({ pages: [html.replace('<div class="qd"', '<div class="qd qd-flow"')], flow: true });
+    let page = first, grid = table;
+    for (const row of rows) {
+      grid.tBodies[0].appendChild(row);
+      if (rowsFit(page, grid)) continue;
+      row.remove();
+      page = continuation(); grid = page.querySelector('.qd-it');
+      grid.tBodies[0].appendChild(row);
+      if (!rowsFit(page, grid)) return flow();
+    }
+    page.append(...tail);
+    if (!closingFits(tail)) {
+      page = continuation();
+      const last = grid.tBodies[0].lastElementChild, finalGrid = page.querySelector('.qd-it');
+      if (last && grid.tBodies[0].rows.length > 1) finalGrid.tBodies[0].appendChild(last);
+      page.append(...tail);
+      if (!closingFits(tail) && last?.parentNode === finalGrid.tBodies[0]) grid.tBodies[0].appendChild(last);
+      if (!finalGrid.tBodies[0].rows.length) finalGrid.remove();
+      if (!closingFits(tail)) return flow();
+    }
+    pages.forEach((sheet, idx) => {
+      const marker = document.createElement('div');
+      marker.className = 'qd-page-no' + (idx === pages.length - 1 ? ' qd-page-no-final' : '');
+      marker.textContent = (idx + 1) + ' / ' + pages.length;
+      sheet.appendChild(marker);
+    });
+    return { pages: pages.map(sheet => sheet.outerHTML) };
+  } finally { measure.remove(); }
+}
+function qdDocumentPreview(d) {
+  return '<div class="qd-preview-pages">' + qdPages(d).pages.join('') + '</div>';
+}
+async function qdPrint(d) {
+  qdEnsureStyle();
+  await document.fonts?.ready;
+  const output = qdPages(d), c = bizPrintCfg();
+  const options = c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } };
+  const css = qdFontCss() + QD_CSS + IV_CATALOG_CSS + QD_PAGE_CSS;
+  if (output.flow) {
+    return printHTML(output.pages[0], css +
+      `@page{size:${c.W}mm ${c.H}mm;margin:${c.mt}mm ${c.mr}mm ${c.mb}mm ${c.ml}mm}
+      html,body{margin:0;padding:0}.qd.qd-flow{min-height:0;zoom:${c.k};left:${c.ox}mm;top:${c.oy}mm}`,
+      qdFileName(d), options);
+  }
+  return printHTML(output.pages.map(page => bizSheetHTML(page, false)).join(''), css + IV_SHEET_CSS +
+    `@page{size:${c.W}mm ${c.H}mm;margin:0}html,body{margin:0;padding:0;background:#fff}
+    .iv-sheet:not(:last-child){break-after:page;page-break-after:always}`, qdFileName(d), options);
+}
 async function qdPdfBtn(el, d) {               // PDF creation runs through the OS/browser print service
   if (el.disabled) return;
   const t = el.textContent; el.disabled = true; el.textContent = 'Opening print dialog…';
@@ -1386,7 +1478,7 @@ async function qdPdfBtn(el, d) {               // PDF creation runs through the 
 function qdFit(stage, scaler, pad) {
   if (!stage || !scaler) return;
   const k = Math.min(1, Math.max(0.2, (stage.clientWidth - pad) / 794));
-  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.round(1122 * k) + 'px';
+  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.ceil((scaler.querySelector('.qd-preview-pages')?.offsetHeight || 1122) * k) + 'px';
 }
 const qeFit = () => { qdFit($('#qeStage'), $('#qeScaler'), 30); document.querySelectorAll('[data-qfit]').forEach(st => qdFit(st, st.firstElementChild, 24)); };
 window.addEventListener('resize', qeFit);
@@ -1453,10 +1545,14 @@ A.printQuote = id => {
   const rec = db.quotations.find(x => x.id === id); if (!rec) return;
   qdEnsureStyle();
   const d = qdFromRecord(rec), sid = esc(id);
-  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdHTML(d)}</div></div>`,
+  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdDocumentPreview(d)}</div></div>`,
     `<button class="btn" data-act="closeModal">Close</button><button class="btn" data-act="editQuote" data-id="${sid}">Edit</button><button class="btn" data-act="qePvPrint" data-id="${sid}">Print</button><button class="btn btn-p" data-act="qePvPdf" data-id="${sid}">Print / save PDF</button>`, true);
   qeFit();
   ov.querySelector('.qe-pv')?.scrollTo(0, 0);
+  if (document.fonts?.status === 'loading') document.fonts.ready.then(() => {
+    const sc = ov.querySelector('.qe-scaler');
+    if (sc?.isConnected) { sc.innerHTML = qdDocumentPreview(d); qeFit(); }
+  });
 };
 A.qePvPrint = id => { const rec = db.quotations.find(x => x.id === id); if (rec) qdPrint(qdFromRecord(rec)); };
 A.qePvPdf = (id, el) => { const rec = db.quotations.find(x => x.id === id); if (rec) qdPdfBtn(el, qdFromRecord(rec)); };
@@ -1466,7 +1562,7 @@ function qeMount() {
   qdEnsureStyle();
   const d = qe.d, q = d.type !== 'invoice';
   view(`${hdr(qe.isNew ? 'New ' + (q ? 'quotation' : 'invoice document') : 'Edit ' + esc(d.no), `<button class="btn" data-act="qeBack">← Back to list</button>${q ? '<button class="btn" data-act="qeSaveTemplate">Save as template</button>' : '<button class="btn" data-act="saveQuoteAsInvoiceTemplate">Save as invoice template</button>'}<button class="btn btn-p" data-act="qeSave">Save</button>`)}
-<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><div class="qe-warn" id="qeWarn" hidden>⚠ The content is longer than one A4 page. Shorten the descriptions or terms, or remove items: anything below the page edge is cut off when printing or saving as PDF.</div><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
+<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
   qeForm(); qeRender();
 }
 const qeF = (label, key, o = {}) => {
@@ -1478,12 +1574,31 @@ function qeItemsHTML() {
 <textarea data-in="qei" data-n="${i}" data-f="name" rows="3" placeholder="Item description${qe.d.type === 'invoice' ? '' : ' (first line is shown in bold)'}">${esc(it.name)}</textarea>
 <div class="qe-row3"><label class="qe-l">Qty (${esc(measureSymbol(it.unit || 'each'))})<input type="number" min="0" step="any" data-in="qei" data-n="${i}" data-f="qty" value="${esc(it.qty)}"></label><label class="qe-l">Customer price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="regularPrice" value="${esc(it.regularPrice)}"></label><label class="qe-l">Quotation price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="price" value="${esc(it.price)}"></label></div></div>`).join('') || '<div class="qe-note">No items yet. Add an item or choose a product below.</div>';
 }
+function qeProductOptions() {
+  const customer = cust(qe.d.customerId);
+  const words = String(qe.productQuery || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches = db.products.filter(p => {
+    if (p.active === false) return false;
+    const text = [p.name, p.sku, p.barcode].filter(Boolean).join(' ').toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+  return '<option value="">' + (matches.length ? 'Add from products…' : 'No matching products') + '</option>' +
+    matches.map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${money(qdCustomerPrice(p, customer))}</option>`).join('');
+}
+I.qeProductSearch = value => {
+  const select = $('#qeProd');
+  if (!qe || !select) return;
+  qe.productQuery = value;
+  select.innerHTML = qeProductOptions();
+  select.disabled = select.options.length < 2;
+  const add = document.querySelector('#qePanel [data-act="qeAddProduct"]');
+  if (add) add.disabled = select.disabled;
+};
 function qeForm() {
   const panel = $('#qePanel'); if (!panel || !qe) return;
   const st = panel.scrollTop, d = qe.d, q = d.type !== 'invoice', o = S();
   const custOpts = db.customers.map(c => `<option value="${esc(c.id)}" ${d.customerId === c.id ? 'selected' : ''}>${esc(c.name)}${c.phone ? ' · ' + esc(c.phone) : ''}</option>`).join('');
-  const selectedCustomer = cust(d.customerId);
-  const prodOpts = db.products.filter(p => p.active !== false).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${money(qdCustomerPrice(p, selectedCustomer))}</option>`).join('');
+  const prodOpts = qeProductOptions();
   const imgBtn = (k, label) => o[k] ? `<button type="button" class="qe-x" data-act="qeImgClear" data-id="${k}">Remove ${label}</button>` : '';
   panel.innerHTML = `<div class="qe-tabs"><button type="button" class="qe-tab ${q ? 'on' : ''}" data-act="qeTab" data-id="quotation" ${!qe.isNew && !q ? 'disabled' : ''}>Quotation</button><button type="button" class="qe-tab ${q ? '' : 'on'}" data-act="qeTab" data-id="invoice" ${!qe.isNew && q ? 'disabled' : ''}>Invoice</button></div>
 <fieldset class="qe-fs"><legend>Your company</legend>${qeF('Company name', 'companyName')}${qeF('Address', 'companyAddress', { area: 1 })}
@@ -1500,17 +1615,23 @@ function qeForm() {
   <div class="qe-row2">${q ? qeF('Valid until', 'validUntil', { type: 'date' }) : qeF('PO number', 'poNumber')}${qeF('Label of this field', 'm2Label')}</div></fieldset>
 <fieldset class="qe-fs"><legend>Items</legend><div id="qeItems">${qeItemsHTML()}</div>
   <div class="qe-actions-row"><button type="button" class="btn" data-act="qeAddItem">+ Add item</button></div>
-  <div class="qe-addprod"><select id="qeProd"><option value="">Add from products…</option>${prodOpts}</select><button type="button" class="btn" data-act="qeAddProduct">Add product</button></div></fieldset>
+  <label class="qe-l">Search products<span class="qe-product-search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" data-in="qeProductSearch" aria-controls="qeProd" placeholder="Name, SKU or barcode" value="${esc(qe.productQuery || '')}"></span></label>
+  <div class="qe-addprod"><select id="qeProd" aria-label="Matching products">${prodOpts}</select><button type="button" class="btn" data-act="qeAddProduct">Add product</button></div></fieldset>
 <fieldset class="qe-fs"><legend>Terms &amp; conditions (one per line)</legend>${qeF('', 'terms', { area: 1, rows: 5 })}</fieldset>
 <fieldset class="qe-fs"><legend>Bank details</legend><label class="qe-l qe-ck"><input type="checkbox" data-in="qe" data-k="bankOn" ${d.bankOn ? 'checked' : ''}> Show bank details</label>${qeF('Account number', 'accNo')}${qeF('Account name', 'accName')}<div class="qe-row2">${qeF('Bank', 'bank')}${qeF('Branch', 'branch')}</div></fieldset>
 <div class="qe-actions"><button type="button" class="btn btn-p" data-act="qePdf">Print / save PDF</button><button type="button" class="btn" data-act="qePrint">Print</button><button type="button" class="btn" data-act="qeReset">Reset</button></div>`;
+  const select = $('#qeProd', panel);
+  select.disabled = select.options.length < 2;
+  panel.querySelector('[data-act="qeAddProduct"]').disabled = select.disabled;
   panel.scrollTop = st;
 }
 function qeRender() {
   const sc = $('#qeScaler'); if (!sc || !qe) return;
-  sc.innerHTML = qdHTML(qe.d);
+  sc.innerHTML = qdDocumentPreview(qe.d);
   qeFit();
-  const w = $('#qeWarn'); if (w) w.hidden = !qdOverflow(sc);
+  if (document.fonts?.status === 'loading') document.fonts.ready.then(() => {
+    if (sc.isConnected && qe) { sc.innerHTML = qdDocumentPreview(qe.d); qeFit(); }
+  });
 }
 I.qe = (v, el) => { if (!qe) return; qe.d[el.dataset.k] = v; qe.dirty = true; qeRender(); };
 I.qei = (v, el) => { if (!qe) return; const it = qe.d.items[+el.dataset.n], f = el.dataset.f; if (!it) return; it[f] = f === 'name' ? v : num(v); qe.dirty = true; qeRender(); };
