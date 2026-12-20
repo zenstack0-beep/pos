@@ -1336,7 +1336,7 @@ const qdFontCss = () => {
 };
 function qdEnsureStyle() {
   if (document.getElementById('qdStyle')) return;
-  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS + IV_CATALOG_CSS; document.head.appendChild(s);
+  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_MULTI_PAGE_CSS; document.head.appendChild(s);
 }
 
 /* ---- document data ---- */
@@ -1452,7 +1452,8 @@ function invoiceFromDocumentTemplate(sale, template) {
 }
 
 /* ---- print and PDF ---- */
-function qdPrint(d) { return printBizDoc(qdHTML(d), qdFileName(d)); }
+function qdPreviewHTML(d) { return qdHTML(d).replace('<div class="qd"', '<div class="qd qd-multipage"'); }
+function qdPrint(d) { return printBizDoc(qdHTML(d), qdFileName(d), true); }
 async function qdPdfBtn(el, d) {               // PDF creation runs through the OS/browser print service
   if (el.disabled) return;
   const t = el.textContent; el.disabled = true; el.textContent = 'Opening print dialog…';
@@ -1465,11 +1466,14 @@ async function qdPdfBtn(el, d) {               // PDF creation runs through the 
 function qdFit(stage, scaler, pad) {
   if (!stage || !scaler) return;
   const k = Math.min(1, Math.max(0.2, (stage.clientWidth - pad) / 794));
-  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.round(1122 * k) + 'px';
+  const documentHeight = scaler.firstElementChild?.classList.contains('qd-multipage') ? Math.max(1122, scaler.firstElementChild.scrollHeight) : 1122;
+  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.round(documentHeight * k) + 'px';
 }
 const qeFit = () => { qdFit($('#qeStage'), $('#qeScaler'), 30); document.querySelectorAll('[data-qfit]').forEach(st => qdFit(st, st.firstElementChild, 24)); };
 window.addEventListener('resize', qeFit);
-function qdOverflow(root) {                    // true when the content runs into the signature area (cut off on the A4 page)
+function qdOverflow(root) {                    // true when the content needs more than one A4 page
+  const page = root?.classList.contains('qd-multipage') ? root : root?.querySelector('.qd-multipage');
+  if (page) return page.scrollHeight > 1122;
   const b = root && root.querySelector('.qd-bottom'), s = root && root.querySelector('.qd-sig');
   return !!(b && s && b.getBoundingClientRect().bottom > s.getBoundingClientRect().top - 2);
 }
@@ -1532,7 +1536,7 @@ A.printQuote = id => {
   const rec = db.quotations.find(x => x.id === id); if (!rec) return;
   qdEnsureStyle();
   const d = qdFromRecord(rec), sid = esc(id);
-  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdHTML(d)}</div></div>`,
+  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdPreviewHTML(d)}</div></div>`,
     `<button class="btn" data-act="closeModal">Close</button><button class="btn" data-act="editQuote" data-id="${sid}">Edit</button><button class="btn" data-act="qePvPrint" data-id="${sid}">Print</button><button class="btn btn-p" data-act="qePvPdf" data-id="${sid}">Print / save PDF</button>`, true);
   qeFit();
   ov.querySelector('.qe-pv')?.scrollTo(0, 0);
@@ -1545,7 +1549,7 @@ function qeMount() {
   qdEnsureStyle();
   const d = qe.d, q = d.type !== 'invoice';
   view(`${hdr(qe.isNew ? 'New ' + (q ? 'quotation' : 'invoice document') : 'Edit ' + esc(d.no), `<button class="btn" data-act="qeBack">← Back to list</button>${q ? '<button class="btn" data-act="qeSaveTemplate">Save as template</button>' : '<button class="btn" data-act="saveQuoteAsInvoiceTemplate">Save as invoice template</button>'}<button class="btn btn-p" data-act="qeSave">Save</button>`)}
-<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><div class="qe-warn" id="qeWarn" hidden>⚠ The content is longer than one A4 page. Shorten the descriptions or terms, or remove items: anything below the page edge is cut off when printing or saving as PDF.</div><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
+<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><div class="qe-warn" id="qeWarn" hidden>⚠ This document spans more than one page. All items are included, and printing or saving as PDF continues on additional pages.</div><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
   qeForm(); qeRender();
 }
 const qeF = (label, key, o = {}) => {
@@ -1587,7 +1591,7 @@ function qeForm() {
 }
 function qeRender() {
   const sc = $('#qeScaler'); if (!sc || !qe) return;
-  sc.innerHTML = qdHTML(qe.d);
+  sc.innerHTML = qdPreviewHTML(qe.d);
   qeFit();
   const w = $('#qeWarn'); if (w) w.hidden = !qdOverflow(sc);
 }
