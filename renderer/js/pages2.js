@@ -1125,6 +1125,7 @@ const QD_CSS = `
 .qd .qd-ft .qd-i{display:flex;align-items:center;gap:8px;min-width:0}
 .qd .qd-ft .qd-i svg{width:28px;height:28px;flex:0 0 28px}
 .qd .qd-ft .qd-q{margin-left:auto;border-left:1px solid var(--qd-accent-light);padding-left:14px;font-size:9.5px;line-height:1.5;letter-spacing:.2px}
+.qd .qd-ft .qd-brand{position:absolute;right:26px;bottom:4px;font-size:8px;line-height:1;color:#fff;letter-spacing:.2px;text-align:right}
 
 /* Built-in invoice/quotation layout families. The classic layout intentionally
    leaves the original markup untouched for existing shops and saved documents. */
@@ -1422,7 +1423,7 @@ function qdHTML(d) {
   <div class="qd-sig">${sign ? `<img src="${esc(sign)}" alt="">` : '<div style="height:58px"></div>'}<hr>Authorized Signatory<b>${esc(d.signName || d.companyName)}</b></div>
   ${q ? '' : '<div class="qd-csig"><div class="qd-cspace"></div><hr>Customer Signature<div class="qd-cname"></div></div>'}
   <div class="qd-ty"><i>Thank You!</i><span>FOR YOUR BUSINESS!</span></div>
-  <div class="qd-ft"><svg style="position:absolute;left:0;top:0" width="38" height="66" viewBox="0 0 38 66"><polygon points="0,0 23,0 0,66" fill="${accent}"/></svg>${fline(QD_SVG.ftpin, esc(String(d.companyAddress || '').replace(/\n/g, ' ')))}${fline(QD_SVG.ftel, esc([d.companyPhone, S().phone2].filter(Boolean).join(' / ')))}${fline(QD_SVG.fmail, esc(d.companyEmail))}${d.companyFootTag ? `<div class="qd-q">${qdNl(d.companyFootTag)}</div>` : ''}</div></div>`;
+  <div class="qd-ft"><svg style="position:absolute;left:0;top:0" width="38" height="66" viewBox="0 0 38 66"><polygon points="0,0 23,0 0,66" fill="${accent}"/></svg>${fline(QD_SVG.ftpin, esc(String(d.companyAddress || '').replace(/\n/g, ' ')))}${fline(QD_SVG.ftel, esc([d.companyPhone, S().phone2].filter(Boolean).join(' / ')))}${fline(QD_SVG.fmail, esc(d.companyEmail))}${d.companyFootTag ? `<div class="qd-q">${qdNl(d.companyFootTag)}</div>` : ''}<div class="qd-brand">Developed by ZenStack360</div></div></div>`;
 }
 /* Totals box. Quotations show original total / discount / total. A sale invoice passes d.totals and gets the real
    sale figures (subtotal, discount, tax and charges, total, paid, change, balance) here instead of in the terms. */
