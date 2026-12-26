@@ -183,14 +183,17 @@ function ensureOptionalIndexes(database) {
       // prevents unused links from accumulating indefinitely.
       ['login_handoffs', { expiresAt: 1 }, { expireAfterSeconds: 0 }]
   ];
-  return Promise.all(optional.map(async ([name, keys, options]) => {
+  // Keep background index work to one MongoDB operation at a time. Vercel
+  // instances share a deliberately small pool with concurrent auth requests.
+  return (async () => { for (const [name, keys, options] of optional) {
     try { await database.collection(name).createIndex(keys, options || {}); }
     catch (cause) { console.error(`Optional ${name} index setup failed:`, cause.message); }
-  }));
+  } })();
 }
 
-// db({ fast: true }) is for read paths (status, session, data sync). They do not depend on the unique indexes,
-// so they no longer wait for the index check on a cold start; it still runs, just off the critical path.
+// db({ fast: true }) serves auth, status and data-sync paths. These paths do
+// not require index migration for correctness, so keep cold-start index work
+// on setup and administrative write paths instead.
 async function db(opts = {}) {
   const uri = readUri();
   if (!uri) {
@@ -208,7 +211,10 @@ async function db(opts = {}) {
   }
   const client = await clientPromise;
   const database = client.db(databaseName);
-  if (opts && opts.fast) { ensureIndexes(database).catch(() => {}); return database; }
+  // Fast auth, status and sync reads must not start index discovery or builds.
+  // On a cold serverless instance, those commands competed with login for the
+  // same small pool and caused MongoWaitQueueTimeoutError responses.
+  if (opts && opts.fast) return database;
   await ensureIndexes(database);
   return database;
 }

@@ -1,0 +1,15 @@
+.git
+.vercel
+node_modules
+dist
+client-ready
+client
+Java Client Ready
+tenant-backups
+.env*
+.DS_Store
+desktop-license-private.pem
+desktop-license-public.pem
+public/updates/*.exe
+public/updates/*.dmg
+public/updates/*.zip

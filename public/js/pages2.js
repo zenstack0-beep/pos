@@ -482,15 +482,23 @@ const QD_CSS = `
 .qd .qd-ft .qd-i{display:flex;align-items:center;gap:8px;min-width:0}
 .qd .qd-ft .qd-i svg{width:28px;height:28px;flex:0 0 28px}
 .qd .qd-ft .qd-q{margin-left:auto;border-left:1px solid var(--qd-accent-light);padding-left:14px;font-size:9.5px;line-height:1.5;letter-spacing:.2px}
+.qd .qd-ft .qd-brand{position:absolute;right:26px;bottom:4px;font-size:8px;line-height:1;color:#fff;letter-spacing:.2px;text-align:right}
 `;
 const qdFontCss = () => {
   const f = window.QFONTS; if (!f) return '';
   const ff = (name, w, data) => data ? `@font-face{font-family:${name};font-weight:${w};src:url(${data}) format("woff2")}` : '';
   return ff('QDRoboto', 400, f.r4) + ff('QDRoboto', 500, f.r5) + ff('QDRoboto', 700, f.r7) + ff('QDScript', 400, f.yt);
 };
+const QD_MULTI_PAGE_CSS = `.qd.qd-multipage{height:auto;min-height:0;overflow:visible;position:relative;zoom:var(--iv-zoom,1);left:var(--iv-offset-x,0);top:var(--iv-offset-y,0)}
+.qd-multipage .qd-it thead{display:table-header-group}
+.qd-multipage .qd-it tr{break-inside:avoid;page-break-inside:avoid}
+.qd-multipage .qd-bottom{break-inside:avoid;page-break-inside:avoid}
+.qd-multipage .qd-sig,.qd-multipage .qd-csig{position:static;display:inline-block;vertical-align:top;margin:28px 0 0 36px}
+.qd-multipage .qd-ty{position:static;width:250px;margin:18px 30px 18px auto}
+.qd-multipage .qd-ft{position:static;margin-top:14px;break-inside:avoid;page-break-inside:avoid}`;
 function qdEnsureStyle() {
   if (document.getElementById('qdStyle')) return;
-  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS; document.head.appendChild(s);
+  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS + QD_MULTI_PAGE_CSS; document.head.appendChild(s);
 }
 
 /* ---- document data ---- */
@@ -565,7 +573,7 @@ function qdHTML(d) {
   <div class="qd-sig">${sign ? `<img src="${esc(sign)}" alt="">` : '<div style="height:58px"></div>'}<hr>Authorized Signatory<b>${esc(d.signName || d.companyName)}</b></div>
   ${q ? '' : '<div class="qd-csig"><div class="qd-cspace"></div><hr>Customer Signature<div class="qd-cname"></div></div>'}
   <div class="qd-ty"><i>Thank You!</i><span>FOR YOUR BUSINESS!</span></div>
-  <div class="qd-ft"><svg style="position:absolute;left:0;top:0" width="38" height="66" viewBox="0 0 38 66"><polygon points="0,0 23,0 0,66" fill="${accent}"/></svg>${fline(QD_SVG.ftpin, esc(String(d.companyAddress || '').replace(/\n/g, ' ')))}${fline(QD_SVG.ftel, esc(d.companyPhone))}${fline(QD_SVG.fmail, esc(d.companyEmail))}${d.companyFootTag ? `<div class="qd-q">${qdNl(d.companyFootTag)}</div>` : ''}</div></div>`;
+  <div class="qd-ft"><svg style="position:absolute;left:0;top:0" width="38" height="66" viewBox="0 0 38 66"><polygon points="0,0 23,0 0,66" fill="${accent}"/></svg>${fline(QD_SVG.ftpin, esc(String(d.companyAddress || '').replace(/\n/g, ' ')))}${fline(QD_SVG.ftel, esc(d.companyPhone))}${fline(QD_SVG.fmail, esc(d.companyEmail))}${d.companyFootTag ? `<div class="qd-q">${qdNl(d.companyFootTag)}</div>` : ''}<div class="qd-brand">Developed by ZenStack360</div></div></div>`;
 }
 /* Totals box. Quotations show original total / discount / total. A sale invoice passes d.totals and gets the real
    sale figures (subtotal, discount, tax and charges, total, paid, change, balance) here instead of in the terms. */
@@ -595,7 +603,8 @@ function invoiceFromDocumentTemplate(sale, template) {
 }
 
 /* ---- print and PDF ---- */
-function qdPrint(d) { printBizDoc(qdHTML(d), qdFileName(d)); }
+function qdPreviewHTML(d) { return qdHTML(d).replace('<div class="qd"', '<div class="qd qd-multipage"'); }
+function qdPrint(d) { return printBizDoc(qdHTML(d), qdFileName(d), true); }
 let qdPdfLib = null;
 function qdLoadPdfLib() {                      // loaded only when first needed, so the app starts as fast as before
   if (window.html2pdf) return Promise.resolve();
@@ -613,13 +622,14 @@ async function qdPdf(d) {
   qdEnsureStyle();
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px';
-  host.innerHTML = qdHTML(d); document.body.appendChild(host);
+  host.innerHTML = qdPreviewHTML(d); document.body.appendChild(host);
   try {
     await Promise.all(['400 14px QDRoboto', '500 14px QDRoboto', '700 14px QDRoboto', '400 14px QDScript'].map(f => document.fonts.load(f).catch(() => {})));
     await document.fonts.ready;
     await html2pdf().set({
       margin: 0, filename: qdFileName(d) + '.pdf', image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 3, useCORS: true, backgroundColor: '#ffffff', width: 794, height: 1122, windowWidth: 794 },
+      pagebreak: { mode: ['css', 'legacy'] },
+      html2canvas: { scale: 3, useCORS: true, backgroundColor: '#ffffff', width: 794, windowWidth: 794 },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
     }).from(host.firstElementChild).save();
     toast('PDF created');
@@ -636,11 +646,14 @@ async function qdPdfBtn(el, d) {               // shows progress on the clicked 
 function qdFit(stage, scaler, pad) {
   if (!stage || !scaler) return;
   const k = Math.min(1, Math.max(0.2, (stage.clientWidth - pad) / 794));
-  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.round(1122 * k) + 'px';
+  const documentHeight = scaler.firstElementChild?.classList.contains('qd-multipage') ? Math.max(1122, scaler.firstElementChild.scrollHeight) : 1122;
+  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.round(documentHeight * k) + 'px';
 }
 const qeFit = () => { qdFit($('#qeStage'), $('#qeScaler'), 30); document.querySelectorAll('[data-qfit]').forEach(st => qdFit(st, st.firstElementChild, 24)); };
 window.addEventListener('resize', qeFit);
-function qdOverflow(root) {                    // true when the content runs into the signature area (cut off on the A4 page)
+function qdOverflow(root) {                    // true when the content needs more than one A4 page
+  const page = root?.classList.contains('qd-multipage') ? root : root?.querySelector('.qd-multipage');
+  if (page) return page.scrollHeight > 1122;
   const b = root && root.querySelector('.qd-bottom'), s = root && root.querySelector('.qd-sig');
   return !!(b && s && b.getBoundingClientRect().bottom > s.getBoundingClientRect().top - 2);
 }
@@ -675,7 +688,7 @@ A.printQuote = id => {
   const rec = db.quotations.find(x => x.id === id); if (!rec) return;
   qdEnsureStyle();
   const d = qdFromRecord(rec), sid = esc(id);
-  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdHTML(d)}</div></div>`,
+  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdPreviewHTML(d)}</div></div>`,
     `<button class="btn" data-act="closeModal">Close</button><button class="btn" data-act="editQuote" data-id="${sid}">Edit</button><button class="btn" data-act="qePvPrint" data-id="${sid}">Print</button><button class="btn btn-p" data-act="qePvPdf" data-id="${sid}">Download PDF</button>`, true);
   qeFit();
   ov.querySelector('.qe-pv')?.scrollTo(0, 0);
@@ -688,7 +701,7 @@ function qeMount() {
   qdEnsureStyle();
   const d = qe.d, q = d.type !== 'invoice';
   view(`${hdr(qe.isNew ? 'New ' + (q ? 'quotation' : 'invoice document') : 'Edit ' + esc(d.no), `<button class="btn" data-act="qeBack">← Back to list</button>${!q ? '<button class="btn" data-act="saveQuoteAsInvoiceTemplate">Save as invoice template</button>' : ''}<button class="btn btn-p" data-act="qeSave">Save</button>`)}
-<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><div class="qe-warn" id="qeWarn" hidden>⚠ The content is longer than one A4 page. Shorten the descriptions or terms, or remove items: anything below the page edge is cut off when printing or saving as PDF.</div><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
+<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><div class="qe-warn" id="qeWarn" hidden>⚠ This document spans more than one page. All items are included, and the preview and PDF continue on additional pages.</div><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
   qeForm(); qeRender();
 }
 const qeF = (label, key, o = {}) => {
@@ -727,7 +740,7 @@ function qeForm() {
 }
 function qeRender() {
   const sc = $('#qeScaler'); if (!sc || !qe) return;
-  sc.innerHTML = qdHTML(qe.d);
+  sc.innerHTML = qdPreviewHTML(qe.d);
   qeFit();
   const w = $('#qeWarn'); if (w) w.hidden = !qdOverflow(sc);
 }
@@ -846,8 +859,17 @@ function bizSheetHTML(inner, preview) {      // the A4 design placed on the chos
   const c = bizPrintCfg(), left = `calc(${(c.ml + c.ox).toFixed(2)}mm + ${((c.pw - 794 * c.k) / 2).toFixed(2)}px)`;
   return `<div class="iv-sheet" style="width:${c.W}mm;height:${preview ? c.H : (c.H - 0.4).toFixed(1)}mm${preview ? ';box-shadow:0 6px 30px rgba(10,40,100,.25)' : ''}"><div class="iv-fit" style="left:${left};top:${(c.mt + c.oy).toFixed(2)}mm;transform:scale(${c.k})">${inner}</div></div>`;
 }
-function printBizDoc(inner, title) {
+function printBizDoc(inner, title, multiPage = false) {
   const c = bizPrintCfg();
+  if (multiPage) {
+    const doc = inner.replace('<div class="qd"', '<div class="qd qd-multipage"');
+    const css = qdFontCss() + QD_CSS + QD_MULTI_PAGE_CSS +
+      `@page{size:${c.W}mm ${c.H}mm;margin:${c.mt}mm ${c.mr}mm ${c.mb}mm ${c.ml}mm}` +
+      `html,body{margin:0;padding:0;background:#fff;overflow:visible}` +
+      `.qd-multipage{--iv-zoom:${c.k};--iv-offset-x:${c.ox}px;--iv-offset-y:${c.oy}px}`;
+    return printHTML(doc, css, title || 'Quotation',
+      c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } });
+  }
   printHTML(bizSheetHTML(inner, false), qdFontCss() + QD_CSS + IV_SHEET_CSS + `@page{size:${c.W}mm ${c.H}mm;margin:0}html,body{margin:0;padding:0;background:#fff;overflow:hidden}`, title || 'Invoice',
     c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } });
 }

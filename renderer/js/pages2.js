@@ -812,7 +812,7 @@ P.settings = async () => {
   const f = (k, l, t = 'text') => `<label class="f"><span>${l}</span><input data-in="set" data-n="${k}" type="${t}" value="${esc(s[k])}"></label>`;
   const lic = licenseInfo ? `<p class="mut">Status: <b>${licenseInfo.type === 'permanent' ? 'Permanent' : licenseInfo.active ? `${licenseInfo.type === 'trial' ? '24-hour trial' : licenseInfo.type === 'monthly' ? '30-day license' : '7-day license'} · expires ${dt(licenseInfo.expiresAt)}` : 'Expired'}</b></p>` : '<p class="mut">License management is available in the desktop app.</p>';
   view(`${hdr('Settings & Backup')}<div class="grid2"><div class="card"><h3>Business identity & receipts</h3><div class="fg">${f('business', 'Business / POS name')}${f('tagline', 'Slogan / tagline')}${f('description', 'Business description')}${f('phone', 'Phone')}${f('address', 'Address')}${f('email', 'Email')}${f('currency', 'Currency symbol')}<div class="f full"><span>Business logo</span><div style="display:flex;align-items:center;gap:12px"><img ${s.logoData ? `src="${esc(s.logoData)}"` : ''} alt="Logo preview" style="width:56px;height:56px;object-fit:contain;background:#fff;border-radius:8px"><button class="btn" data-act="pickLogo">Choose logo…</button>${s.logoData ? '<button class="btn btn-d" data-act="removeLogo">Remove</button>' : ''}</div></div><div class="f full"><span>Authorized signature image (for quotation / invoice documents)</span><div style="display:flex;align-items:center;gap:12px">${s.signatureData ? `<img src="${esc(s.signatureData)}" alt="Signature preview" style="width:130px;height:48px;object-fit:contain;background:#fff;border:1px solid var(--bd);border-radius:6px">` : '<span class="mut">No signature saved</span>'}<button class="btn" data-act="pickSignature">Choose signature…</button>${s.signatureData ? '<button class="btn btn-d" data-act="removeSignature">Remove</button>' : ''}</div></div>${f('invPrefix', 'Invoice prefix')}${f('purPrefix', 'Purchase prefix')}${f('lowStock', 'Default low-stock level', 'number')}${f('maxDiscountPct', 'Max cashier discount %', 'number')}<label class="f"><span>Below-cost sale protection</span><select data-in="set" data-n="belowCostMode">${[['approval','Manager approval (recommended)'],['block','Strictly block below-cost sales'],['warning','Warn and require manager confirmation']].map(([x, label]) => `<option value="${x}" ${x === (s.belowCostMode || 'block') ? 'selected' : ''}>${label}</option>`).join('')}</select></label><p class="mut full sm">The warning uses the actual saved acquisition cost, final price after discounts, and expected loss. Cashiers cannot approve. Existing shops keep strict blocking until an owner changes this setting.</p>${f('payMethods', 'Payment methods (comma separated)')}${f('attendanceStart', 'Attendance start time', 'time')}<label class="f"><span>Invoice / receipt size</span><select data-in="set" data-n="receiptSize">${[['auto','Auto (fits any printer paper)'],['80','80 mm thermal'],['58','58 mm thermal'],['custom','Custom roll width'],['A4','A4 sheet'],['Letter','Letter sheet']].map(([x, label]) => `<option value="${x}" ${x == s.receiptSize ? 'selected' : ''}>${label}</option>`).join('')}</select></label>${f('footer', 'Receipt footer')}${f('returnPolicy', 'Return policy')}${f('warranty', 'Warranty text')}</div></div>
-<div class="card"><h3>Appearance</h3><div class="fg"><label class="f"><span>Theme colour</span><input type="color" data-in="set" data-n="accent" value="${s.accent}" style="height:40px"></label><label class="f ck"><input type="checkbox" data-in="set" data-n="dark" ${s.dark ? 'checked' : ''}> Dark mode</label></div><br><h3>Customer display</h3><p class="mut">Show the live basket, discounts, tax and total in a separate customer-facing window.</p><label class="f ck"><input type="checkbox" data-in="customerDisplay" ${s.customerDisplay ? 'checked' : ''}> Enable customer display</label><br><button class="btn btn-p" data-act="openCustomerDisplay" ${s.customerDisplay ? '' : 'disabled'}>Open customer display</button><br><br><h3>License</h3>${lic}<form id="licenseSettings" class="fg"><label class="f"><span>License key</span><input name="key" autocomplete="off" required placeholder="Enter license key"></label><button class="btn btn-p" type="submit">Activate license</button></form><br><h3>Data</h3><p class="mut sm">Data file: ${esc(dp || 'browser storage')}</p><button class="btn" data-act="exportAll">Export all data (JSON)</button> <button class="btn" data-act="importAll">Import data (JSON)</button><br><br><button class="btn" data-act="demo">Load demo data</button> <button class="btn" data-act="rmDemo">Remove demo data</button></div></div><br><div class="card"><h3>System update</h3><p class="mut">Updates are checked and downloaded only when you choose Check for updates. Screen updates are verified before they are offered; choose Restart to apply update when you are ready. Desktop app updates are installed only after you choose Install and restart. Your shop data stays on this computer.</p><label class="f full"><span>Update server URL</span><input id="updateManifestUrl" type="url" placeholder="https://pos360live.vercel.app/updates/latest.json" value="${esc(s.updateManifestUrl || '')}"></label><br><button class="btn" data-act="checkUpdate">Check for updates</button> <button class="btn btn-p" id="applyUiUpdateBtn" data-act="applyUiUpdate" hidden>Restart to apply update</button> <button class="btn btn-p" data-act="installUpdate" hidden>Install and restart</button><div id="updateStatus" class="mut sm" style="margin-top:10px"></div></div><br><div class="card"><h3>Backup & Restore</h3>${bk}</div>`);
+<div class="card"><h3>Appearance</h3><div class="fg"><label class="f"><span>Theme colour</span><input type="color" data-in="set" data-n="accent" value="${s.accent}" style="height:40px"></label><label class="f ck"><input type="checkbox" data-in="set" data-n="dark" ${s.dark ? 'checked' : ''}> Dark mode</label></div><br><h3>Customer display</h3><p class="mut">Show the live basket, discounts, tax and total in a separate customer-facing window.</p><label class="f ck"><input type="checkbox" data-in="customerDisplay" ${s.customerDisplay ? 'checked' : ''}> Enable customer display</label><br><button class="btn btn-p" data-act="openCustomerDisplay" ${s.customerDisplay ? '' : 'disabled'}>Open customer display</button><br><br><h3>License</h3>${lic}<form id="licenseSettings" class="fg"><label class="f"><span>License key</span><input name="key" autocomplete="off" required placeholder="Enter license key"></label><button class="btn btn-p" type="submit">Activate license</button></form><br><h3>Data</h3><p class="mut sm">Data file: ${esc(dp || 'browser storage')}</p><button class="btn" data-act="exportAll">Export all data (JSON)</button> <button class="btn" data-act="importAll">Import data (JSON)</button><br><br><button class="btn" data-act="demo">Load demo data</button> <button class="btn" data-act="rmDemo">Remove demo data</button><br><br><button class="btn btn-d" data-act="resetData">Reset all data to defaults</button><p class="mut sm">Permanently clears products, transactions, stock, settings, and all other shop records. User accounts and passwords are kept. A backup is required before reset.</p></div></div><br><div class="card"><h3>System update</h3><p class="mut">Updates are checked and downloaded only when you choose Check for updates. Screen updates are verified before they are offered; choose Restart to apply update when you are ready. Desktop app updates are installed only after you choose Install and restart. Your shop data stays on this computer.</p><label class="f full"><span>Update server URL</span><input id="updateManifestUrl" type="url" placeholder="https://pos360live.vercel.app/updates/latest.json" value="${esc(s.updateManifestUrl || '')}"></label><br><button class="btn" data-act="checkUpdate">Check for updates</button> <button class="btn btn-p" id="applyUiUpdateBtn" data-act="applyUiUpdate" hidden>Restart to apply update</button> <button class="btn btn-p" data-act="installUpdate" hidden>Install and restart</button><div id="updateStatus" class="mut sm" style="margin-top:10px"></div></div><br><div class="card"><h3>Backup & Restore</h3>${bk}</div>`);
   const phoneField = $('[data-in="set"][data-n="phone"]')?.closest('.f');
   phoneField?.insertAdjacentHTML('afterend', `${f('phone2', 'Additional phone (optional)')}<div class="f full"><small class="mut">The additional business phone appears beside the main number on invoices and receipts.</small></div>`);
   const receiptSizeField = $('[data-in="set"][data-n="receiptSize"]')?.closest('.f');
@@ -869,6 +869,87 @@ const cfgForMain = () => ({ dir: S().backupDir, time: S().backupTime || '02:00',
 A.backupNow = async () => { await flush(); const r = await window.posApi.backupNow(); if (r.ok) toast('Backup verified: ' + r.file); else toast('Backup FAILED: ' + r.error, 'err'); P.settings(); };
 A.restoreBk = async () => { if (!(await confirmDlg('Restoring REPLACES all current data with the backup. A safety copy of current data is saved first. Continue?', 'Restore'))) return; await flush(); const r = await window.posApi.restore(); if (r.cancelled) return; if (r.error) return toast(r.error, 'err'); log('restore', 'database restored'); await loadDB(); toast('Restore complete'); location.reload(); };
 A.exportAll = () => download(`TheSmartPOS_${ymd()}.json`, JSON.stringify(db), 'application/json');
+function requestResetPassword() {
+  return new Promise(resolve => {
+    const ov = modal('Confirm your password', '<p>Enter your current system password to reset shop data.</p><form id="resetPasswordForm"><label class="f"><span>System password</span><input id="resetSystemPassword" type="password" autocomplete="current-password" required></label><p id="resetPasswordError" class="mut sm" role="alert"></p></form>', '<button class="btn" data-act="closeModal">Cancel</button><button class="btn btn-p" id="verifyResetPassword">Verify password</button>');
+    let settled = false;
+    const finish = value => { if (settled) return; settled = true; ov.remove(); resolve(value); };
+    ov.addEventListener('click', event => {
+      if (event.target.closest('[data-act="closeModal"]')) { event.preventDefault(); event.stopPropagation(); finish(false); }
+    }, true);
+    const form = ov.querySelector('#resetPasswordForm'), input = ov.querySelector('#resetSystemPassword');
+    const verifyPassword = async event => {
+      event?.preventDefault();
+      if (!form.reportValidity()) return;
+      const button = ov.querySelector('#verifyResetPassword'), error = ov.querySelector('#resetPasswordError');
+      button.disabled = true; error.textContent = '';
+      try {
+        let valid = false;
+        if (LIVE_WEB) {
+          const response = await fetch('/api/auth?mode=verify-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ password: input.value }) });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Password could not be verified.');
+          valid = result.ok === true;
+        } else {
+          const user = db.users.find(item => item.id === me?.id && item.active);
+          valid = !!user && await hashPw(user.username, input.value) === user.hash;
+        }
+        if (!valid) { error.textContent = 'Password is incorrect. Try again.'; button.disabled = false; input.focus(); return; }
+        finish(true);
+      } catch (err) { error.textContent = err.message || 'Password could not be verified. Try again.'; button.disabled = false; input.focus(); }
+    };
+    form.addEventListener('submit', verifyPassword);
+    ov.querySelector('#verifyResetPassword').addEventListener('click', verifyPassword);
+  });
+}
+A.resetData = async () => {
+  if (!(await requestResetPassword())) return;
+  if (LIVE_WEB) {
+    if (!navigator.onLine) return toast('Connect to the internet before resetting shared shop data.', 'err');
+    await refreshCloudThenSync();
+    if (cloudLastError) return toast(`Reset stopped: cloud data could not be checked (${cloudLastError}).`, 'err');
+    for (let attempt = 0; attempt < 30 && (cloudSyncBusy || cloudMutationId); attempt++) {
+      if (!cloudSyncBusy && cloudMutationId) await syncCloud();
+      if (cloudMutationId || cloudSyncBusy) await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (cloudSyncBusy || cloudMutationId) return toast('Reset stopped: pending cloud changes could not be safely synchronized. Try again when the connection is stable.', 'err');
+  }
+  const userCount = Array.isArray(db.users) ? db.users.length : 0;
+  const confirmText = `This will permanently delete all products, stock, transactions, customers, suppliers, payroll, settings, and other shop records. ${userCount} user account${userCount === 1 ? '' : 's'} (including the username and password credentials) will be kept. This cannot be undone. Continue?`;
+  if (!(await confirmDlg(confirmText, 'Continue to backup'))) return;
+
+  try {
+    const snapshot = JSON.stringify(db);
+    if (!snapshot || !Array.isArray(JSON.parse(snapshot).users)) throw new Error('The current data could not be verified.');
+    if (window.posApi) {
+      await window.posApi.save(db);
+      const backup = await window.posApi.backupNow();
+      if (!backup?.ok) throw new Error(`Safety backup failed${backup?.error ? `: ${backup.error}` : '.'}`);
+    } else {
+      download(`TheSmartPOS_before_reset_${ymd()}.json`, JSON.stringify(JSON.parse(snapshot), null, 2), 'application/json');
+      if (!(await confirmDlg('A verified safety backup was downloaded. Confirm that you saved it before clearing the shop data.', 'I saved the backup'))) return;
+    }
+
+    const users = JSON.parse(JSON.stringify(db.users || []));
+    db = defaults();
+    db.users = users;
+    if (window.posApi) await window.posApi.save(db);
+    else {
+      localStorage.setItem(LS_KEY, JSON.stringify(db));
+      if (LIVE_WEB) {
+        cloudMutationId = uid();
+        localStorage.setItem(LS_KEY + ':pending', JSON.stringify({ revision: cloudRevision, mutationId: cloudMutationId }));
+        for (let attempt = 0; attempt < 30 && cloudMutationId; attempt++) {
+          if (!cloudSyncBusy) await syncCloud();
+          if (cloudMutationId) await new Promise(resolve => setTimeout(resolve, 300));
+        }
+      }
+    }
+    applyTheme(); syncBranding();
+    if (typeof nav === 'function' && me) nav(current);
+    toast(LIVE_WEB && cloudMutationId ? 'Shop data reset on this device. Cloud sync is pending; keep this app open while connected.' : 'Shop data reset to defaults. User accounts and passwords were kept.');
+  } catch (error) { toast(`Reset stopped: ${error.message || 'could not save the reset.'}`, 'err'); }
+};
 A.importAll = () => pickFile('.json', async txt => { try { const d = JSON.parse(txt); if (!Array.isArray(d.products) || !d.settings) throw 0; if (!(await confirmDlg('Replace ALL current data with this file?'))) return; db = d; await flush(); location.reload(); } catch { toast('Not a valid backup file', 'err'); } });
 A.demo = async () => {
   if (!(await confirmDlg('Add demo products, suppliers and customers (marked as demo, removable)?'))) return;
@@ -1044,6 +1125,7 @@ const QD_CSS = `
 .qd .qd-ft .qd-i{display:flex;align-items:center;gap:8px;min-width:0}
 .qd .qd-ft .qd-i svg{width:28px;height:28px;flex:0 0 28px}
 .qd .qd-ft .qd-q{margin-left:auto;border-left:1px solid var(--qd-accent-light);padding-left:14px;font-size:9.5px;line-height:1.5;letter-spacing:.2px}
+.qd .qd-ft .qd-brand{position:absolute;right:26px;bottom:4px;font-size:8px;line-height:1;color:#fff;letter-spacing:.2px;text-align:right}
 
 /* Built-in invoice/quotation layout families. The classic layout intentionally
    leaves the original markup untouched for existing shops and saved documents. */
@@ -1255,16 +1337,14 @@ const qdFontCss = () => {
 };
 function qdEnsureStyle() {
   if (document.getElementById('qdStyle')) return;
-  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS + IV_CATALOG_CSS + QD_PAGE_CSS; document.head.appendChild(s);
+  const s = document.createElement('style'); s.id = 'qdStyle'; s.textContent = qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_MULTI_PAGE_CSS; document.head.appendChild(s);
 }
 
 /* ---- document data ---- */
 const qdCustomerPrice = (p, customer) => String(customer?.type || '').trim().toLowerCase() === 'wholesale' && num(p?.wholesale) > 0 ? num(p.wholesale) : num(p?.price);
-const qdItem = (p, customer) => {
-  if (!p) return { pid: '', name: '', sku: '', unit: 'each', qty: 1, regularPrice: 0, price: 0 };
-  const customerPrice = qdCustomerPrice(p, customer);
-  return { pid: p.id, name: [p.name, p.sku ? 'Product Code: ' + p.sku : '', num(p.warranty) > 0 ? p.warranty + (num(p.warranty) === 1 ? ' Month' : ' Months') + ' Warranty' : ''].filter(Boolean).join('\n'), sku: p.sku || '', unit: measureUnit(p), qty: 1, regularPrice: customerPrice, price: customerPrice };
-};
+const qdItem = (p, customer) => p
+  ? { pid: p.id, name: [p.name, p.sku ? 'Product Code: ' + p.sku : '', num(p.warranty) > 0 ? p.warranty + (num(p.warranty) === 1 ? ' Month' : ' Months') + ' Warranty' : ''].filter(Boolean).join('\n'), sku: p.sku || '', unit: measureUnit(p), qty: 1, regularPrice: num(p.price), price: qdCustomerPrice(p, customer) }
+  : { pid: '', name: '', sku: '', unit: 'each', qty: 1, regularPrice: 0, price: 0 };
 function qdBlank(type) {
   const o = S(), inv = type === 'invoice', t = inv ? 'invoice' : 'quotation';
   const until = new Date(); until.setDate(until.getDate() + 15);
@@ -1334,7 +1414,7 @@ function qdHTML(d) {
     <div class="qd-bt"><h3>BILL TO:</h3><h4>${esc(d.billName)}</h4>${line(QD_SVG.pin, qdNl(d.billAddress))}${line(QD_SVG.tel, esc(d.billPhone))}</div>
     <div class="qd-meta"><div><b>${esc(d.dateLabel)}</b><span>${esc(qdDate(d.date))}</span></div><div><b>${esc(d.m2Label)}</b><span>${esc(m2)}</span></div><div><b>${esc(d.numLabel)}</b><span>${esc(d.no)}</span></div></div>
   </div>
-  <table class="qd-it"><thead><tr><th>#</th><th class="qd-d">DESCRIPTION</th><th style="width:7.3%">QTY</th><th style="width:13.8%">CUSTOMER<br>PRICE (${cur})</th><th style="width:13.8%">QUOTED<br>PRICE (${cur})</th><th style="width:12.8%">TOTAL<br>(${cur})</th></tr></thead><tbody>${rows.join('')}</tbody></table>
+  <table class="qd-it"><thead><tr><th>#</th><th class="qd-d">DESCRIPTION</th><th style="width:7.3%">QTY</th><th style="width:13.8%">NORMAL<br>PRICE (${cur})</th><th style="width:13.8%">DISCOUNT<br>PRICE (${cur})</th><th style="width:12.8%">TOTAL<br>(${cur})</th></tr></thead><tbody>${rows.join('')}</tbody></table>
   <div class="qd-bottom" style="grid-template-columns:${cols}">
     <div class="qd-tc"><h5>${QD_SVG.doc}${q ? 'Terms &amp; Conditions:' : 'TERMS &amp; CONDITIONS'}</h5><ul>${qdLines(d.terms).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>
     ${bank}
@@ -1343,7 +1423,7 @@ function qdHTML(d) {
   <div class="qd-sig">${sign ? `<img src="${esc(sign)}" alt="">` : '<div style="height:58px"></div>'}<hr>Authorized Signatory<b>${esc(d.signName || d.companyName)}</b></div>
   ${q ? '' : '<div class="qd-csig"><div class="qd-cspace"></div><hr>Customer Signature<div class="qd-cname"></div></div>'}
   <div class="qd-ty"><i>Thank You!</i><span>FOR YOUR BUSINESS!</span></div>
-  <div class="qd-ft"><svg style="position:absolute;left:0;top:0" width="38" height="66" viewBox="0 0 38 66"><polygon points="0,0 23,0 0,66" fill="${accent}"/></svg>${fline(QD_SVG.ftpin, esc(String(d.companyAddress || '').replace(/\n/g, ' ')))}${fline(QD_SVG.ftel, esc([d.companyPhone, S().phone2].filter(Boolean).join(' / ')))}${fline(QD_SVG.fmail, esc(d.companyEmail))}${d.companyFootTag ? `<div class="qd-q">${qdNl(d.companyFootTag)}</div>` : ''}</div></div>`;
+  <div class="qd-ft"><svg style="position:absolute;left:0;top:0" width="38" height="66" viewBox="0 0 38 66"><polygon points="0,0 23,0 0,66" fill="${accent}"/></svg>${fline(QD_SVG.ftpin, esc(String(d.companyAddress || '').replace(/\n/g, ' ')))}${fline(QD_SVG.ftel, esc([d.companyPhone, S().phone2].filter(Boolean).join(' / ')))}${fline(QD_SVG.fmail, esc(d.companyEmail))}${d.companyFootTag ? `<div class="qd-q">${qdNl(d.companyFootTag)}</div>` : ''}<div class="qd-brand">Developed by ZenStack360</div></div></div>`;
 }
 /* Totals box. Quotations show original total / discount / total. A sale invoice passes d.totals and gets the real
    sale figures (subtotal, discount, tax and charges, total, paid, change, balance) here instead of in the terms. */
@@ -1373,99 +1453,8 @@ function invoiceFromDocumentTemplate(sale, template) {
 }
 
 /* ---- print and PDF ---- */
-const QD_PAGE_CSS = `
-.qe-product-search{display:flex;align-items:center;gap:8px}.qe-product-search input{min-width:0;flex:1}
-.qd .qd-cont{display:flex;justify-content:space-between;gap:16px;color:var(--qd-accent-dark);font-size:18px;padding:24px 26px 16px;overflow-wrap:anywhere}
-.qd .qd-page-no{position:absolute;right:26px;bottom:20px;font-size:12px;color:var(--qd-accent-dark)}
-.qd .qd-page-no-final{top:5px;bottom:auto}
-.qd-preview-pages .qd + .qd{margin-top:16px}
-.qd.qd-flow{height:auto;min-height:1122px;overflow:visible}
-.qd.qd-flow .qd-it thead{display:table-header-group}
-.qd.qd-flow .qd-it tr{break-inside:avoid}
-.qd.qd-flow .qd-sig,.qd.qd-flow .qd-csig{position:static;display:inline-block;vertical-align:top;margin:24px 0 16px 36px}
-.qd.qd-flow .qd-ty{position:static;margin:0 26px 18px auto}
-.qd.qd-flow .qd-ft{position:relative;break-inside:avoid}
-`;
-
-// Measure actual A4 rows, including wrapped descriptions, for both preview and print.
-function qdPages(d) {
-  qdEnsureStyle();
-  const html = qdHTML(d);
-  const measure = document.createElement('div');
-  measure.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none';
-  measure.setAttribute('aria-hidden', 'true');
-  measure.innerHTML = html;
-  document.body.appendChild(measure);
-  try {
-    const first = measure.firstElementChild, table = first.querySelector('.qd-it');
-    const body = table.tBodies[0], rows = [...body.rows];
-    const tail = [...first.children].slice([...first.children].indexOf(table) + 1);
-    const bottom = node => node.getBoundingClientRect().bottom;
-    const closingFits = ([totals, ...rest]) => bottom(totals) + 4 <= Math.min(...rest.map(node => node.getBoundingClientRect().top));
-    if (closingFits(tail)) return { pages: [html] };
-    body.replaceChildren();
-    tail.forEach(node => node.remove());
-    const pages = [first];
-    const continuation = () => {
-      const page = first.cloneNode(false);
-      const heading = document.createElement('div');
-      heading.className = 'qd-cont';
-      heading.innerHTML = '<b>' + (d.type === 'invoice' ? 'INVOICE' : 'QUOTATION') + ' ' + esc(d.no || '') + '</b><span>Continued</span>';
-      const copy = table.cloneNode(false);
-      copy.append(table.tHead.cloneNode(true), document.createElement('tbody'));
-      page.append(heading, copy);
-      measure.appendChild(page); pages.push(page);
-      return page;
-    };
-    const rowsFit = (page, grid) => bottom(grid) + 43 <= bottom(page);
-    const flow = () => ({ pages: [html.replace('<div class="qd"', '<div class="qd qd-flow"')], flow: true });
-    let page = first, grid = table;
-    for (const row of rows) {
-      grid.tBodies[0].appendChild(row);
-      if (rowsFit(page, grid)) continue;
-      row.remove();
-      page = continuation(); grid = page.querySelector('.qd-it');
-      grid.tBodies[0].appendChild(row);
-      if (!rowsFit(page, grid)) return flow();
-    }
-    page.append(...tail);
-    if (!closingFits(tail)) {
-      page = continuation();
-      const last = grid.tBodies[0].lastElementChild, finalGrid = page.querySelector('.qd-it');
-      if (last && grid.tBodies[0].rows.length > 1) finalGrid.tBodies[0].appendChild(last);
-      page.append(...tail);
-      if (!closingFits(tail) && last?.parentNode === finalGrid.tBodies[0]) grid.tBodies[0].appendChild(last);
-      if (!finalGrid.tBodies[0].rows.length) finalGrid.remove();
-      if (!closingFits(tail)) return flow();
-    }
-    pages.forEach((sheet, idx) => {
-      const marker = document.createElement('div');
-      marker.className = 'qd-page-no' + (idx === pages.length - 1 ? ' qd-page-no-final' : '');
-      marker.textContent = (idx + 1) + ' / ' + pages.length;
-      sheet.appendChild(marker);
-    });
-    return { pages: pages.map(sheet => sheet.outerHTML) };
-  } finally { measure.remove(); }
-}
-function qdDocumentPreview(d) {
-  return '<div class="qd-preview-pages">' + qdPages(d).pages.join('') + '</div>';
-}
-async function qdPrint(d) {
-  qdEnsureStyle();
-  await document.fonts?.ready;
-  const output = qdPages(d), c = bizPrintCfg();
-  const options = c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } };
-  const css = qdFontCss() + QD_CSS + IV_CATALOG_CSS + QD_PAGE_CSS;
-  if (output.flow) {
-    return printHTML(output.pages[0], css +
-      `@page{size:${c.W}mm ${c.H}mm;margin:${c.mt}mm ${c.mr}mm ${c.mb}mm ${c.ml}mm}
-      html,body{margin:0;padding:0}.qd.qd-flow{min-height:0;zoom:${c.k};left:${c.ox}mm;top:${c.oy}mm}`,
-      qdFileName(d), options);
-  }
-  return printHTML(output.pages.map(page => bizSheetHTML(page, false)).join(''), css + IV_SHEET_CSS +
-    `@page{size:${c.W}mm ${c.H}mm;margin:0}html,body{margin:0;padding:0;background:#fff}
-    .iv-sheet:not(:last-child){break-after:page;page-break-after:always}`, qdFileName(d), options);
-}
+function qdPreviewHTML(d) { return qdHTML(d).replace('<div class="qd"', '<div class="qd qd-multipage"'); }
+function qdPrint(d) { return printBizDoc(qdHTML(d), qdFileName(d), true); }
 async function qdPdfBtn(el, d) {               // PDF creation runs through the OS/browser print service
   if (el.disabled) return;
   const t = el.textContent; el.disabled = true; el.textContent = 'Opening print dialog…';
@@ -1478,11 +1467,14 @@ async function qdPdfBtn(el, d) {               // PDF creation runs through the 
 function qdFit(stage, scaler, pad) {
   if (!stage || !scaler) return;
   const k = Math.min(1, Math.max(0.2, (stage.clientWidth - pad) / 794));
-  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.ceil((scaler.querySelector('.qd-preview-pages')?.offsetHeight || 1122) * k) + 'px';
+  const documentHeight = scaler.firstElementChild?.classList.contains('qd-multipage') ? Math.max(1122, scaler.firstElementChild.scrollHeight) : 1122;
+  scaler.style.transform = `scale(${k})`; scaler.style.width = '794px'; scaler.style.height = Math.round(documentHeight * k) + 'px';
 }
 const qeFit = () => { qdFit($('#qeStage'), $('#qeScaler'), 30); document.querySelectorAll('[data-qfit]').forEach(st => qdFit(st, st.firstElementChild, 24)); };
 window.addEventListener('resize', qeFit);
-function qdOverflow(root) {                    // true when the content runs into the signature area (cut off on the A4 page)
+function qdOverflow(root) {                    // true when the content needs more than one A4 page
+  const page = root?.classList.contains('qd-multipage') ? root : root?.querySelector('.qd-multipage');
+  if (page) return page.scrollHeight > 1122;
   const b = root && root.querySelector('.qd-bottom'), s = root && root.querySelector('.qd-sig');
   return !!(b && s && b.getBoundingClientRect().bottom > s.getBoundingClientRect().top - 2);
 }
@@ -1545,14 +1537,10 @@ A.printQuote = id => {
   const rec = db.quotations.find(x => x.id === id); if (!rec) return;
   qdEnsureStyle();
   const d = qdFromRecord(rec), sid = esc(id);
-  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdDocumentPreview(d)}</div></div>`,
+  const ov = modal('Preview — ' + d.no, `<div class="qe-pv" data-qfit="1"><div class="qe-scaler">${qdPreviewHTML(d)}</div></div>`,
     `<button class="btn" data-act="closeModal">Close</button><button class="btn" data-act="editQuote" data-id="${sid}">Edit</button><button class="btn" data-act="qePvPrint" data-id="${sid}">Print</button><button class="btn btn-p" data-act="qePvPdf" data-id="${sid}">Print / save PDF</button>`, true);
   qeFit();
   ov.querySelector('.qe-pv')?.scrollTo(0, 0);
-  if (document.fonts?.status === 'loading') document.fonts.ready.then(() => {
-    const sc = ov.querySelector('.qe-scaler');
-    if (sc?.isConnected) { sc.innerHTML = qdDocumentPreview(d); qeFit(); }
-  });
 };
 A.qePvPrint = id => { const rec = db.quotations.find(x => x.id === id); if (rec) qdPrint(qdFromRecord(rec)); };
 A.qePvPdf = (id, el) => { const rec = db.quotations.find(x => x.id === id); if (rec) qdPdfBtn(el, qdFromRecord(rec)); };
@@ -1562,7 +1550,7 @@ function qeMount() {
   qdEnsureStyle();
   const d = qe.d, q = d.type !== 'invoice';
   view(`${hdr(qe.isNew ? 'New ' + (q ? 'quotation' : 'invoice document') : 'Edit ' + esc(d.no), `<button class="btn" data-act="qeBack">← Back to list</button>${q ? '<button class="btn" data-act="qeSaveTemplate">Save as template</button>' : '<button class="btn" data-act="saveQuoteAsInvoiceTemplate">Save as invoice template</button>'}<button class="btn btn-p" data-act="qeSave">Save</button>`)}
-<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
+<div class="qe"><aside class="qe-panel" id="qePanel"></aside><div class="qe-right"><div class="qe-warn" id="qeWarn" hidden>⚠ This document spans more than one page. All items are included, and printing or saving as PDF continues on additional pages.</div><main class="qe-stage" id="qeStage"><div class="qe-scaler" id="qeScaler"></div></main></div></div>`);
   qeForm(); qeRender();
 }
 const qeF = (label, key, o = {}) => {
@@ -1572,33 +1560,14 @@ const qeF = (label, key, o = {}) => {
 function qeItemsHTML() {
   return qe.d.items.map((it, i) => `<div class="qe-item"><div class="qe-itop">Item ${i + 1}<button type="button" data-act="qeDel" data-id="${i}">Remove</button></div>
 <textarea data-in="qei" data-n="${i}" data-f="name" rows="3" placeholder="Item description${qe.d.type === 'invoice' ? '' : ' (first line is shown in bold)'}">${esc(it.name)}</textarea>
-<div class="qe-row3"><label class="qe-l">Qty (${esc(measureSymbol(it.unit || 'each'))})<input type="number" min="0" step="any" data-in="qei" data-n="${i}" data-f="qty" value="${esc(it.qty)}"></label><label class="qe-l">Customer price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="regularPrice" value="${esc(it.regularPrice)}"></label><label class="qe-l">Quotation price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="price" value="${esc(it.price)}"></label></div></div>`).join('') || '<div class="qe-note">No items yet. Add an item or choose a product below.</div>';
+<div class="qe-row3"><label class="qe-l">Qty (${esc(measureSymbol(it.unit || 'each'))})<input type="number" min="0" step="any" data-in="qei" data-n="${i}" data-f="qty" value="${esc(it.qty)}"></label><label class="qe-l">Retail price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="regularPrice" value="${esc(it.regularPrice)}"></label><label class="qe-l">Quotation price per ${esc(measureSymbol(it.unit || 'each'))}<input type="number" min="0" step="0.01" data-in="qei" data-n="${i}" data-f="price" value="${esc(it.price)}"></label></div></div>`).join('') || '<div class="qe-note">No items yet. Add an item or choose a product below.</div>';
 }
-function qeProductOptions() {
-  const customer = cust(qe.d.customerId);
-  const words = String(qe.productQuery || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const matches = db.products.filter(p => {
-    if (p.active === false) return false;
-    const text = [p.name, p.sku, p.barcode].filter(Boolean).join(' ').toLowerCase();
-    return words.every(word => text.includes(word));
-  });
-  return '<option value="">' + (matches.length ? 'Add from products…' : 'No matching products') + '</option>' +
-    matches.map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${money(qdCustomerPrice(p, customer))}</option>`).join('');
-}
-I.qeProductSearch = value => {
-  const select = $('#qeProd');
-  if (!qe || !select) return;
-  qe.productQuery = value;
-  select.innerHTML = qeProductOptions();
-  select.disabled = select.options.length < 2;
-  const add = document.querySelector('#qePanel [data-act="qeAddProduct"]');
-  if (add) add.disabled = select.disabled;
-};
 function qeForm() {
   const panel = $('#qePanel'); if (!panel || !qe) return;
   const st = panel.scrollTop, d = qe.d, q = d.type !== 'invoice', o = S();
   const custOpts = db.customers.map(c => `<option value="${esc(c.id)}" ${d.customerId === c.id ? 'selected' : ''}>${esc(c.name)}${c.phone ? ' · ' + esc(c.phone) : ''}</option>`).join('');
-  const prodOpts = qeProductOptions();
+  const selectedCustomer = cust(d.customerId);
+  const prodOpts = db.products.filter(p => p.active !== false).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${money(qdCustomerPrice(p, selectedCustomer))}</option>`).join('');
   const imgBtn = (k, label) => o[k] ? `<button type="button" class="qe-x" data-act="qeImgClear" data-id="${k}">Remove ${label}</button>` : '';
   panel.innerHTML = `<div class="qe-tabs"><button type="button" class="qe-tab ${q ? 'on' : ''}" data-act="qeTab" data-id="quotation" ${!qe.isNew && !q ? 'disabled' : ''}>Quotation</button><button type="button" class="qe-tab ${q ? '' : 'on'}" data-act="qeTab" data-id="invoice" ${!qe.isNew && q ? 'disabled' : ''}>Invoice</button></div>
 <fieldset class="qe-fs"><legend>Your company</legend>${qeF('Company name', 'companyName')}${qeF('Address', 'companyAddress', { area: 1 })}
@@ -1615,23 +1584,17 @@ function qeForm() {
   <div class="qe-row2">${q ? qeF('Valid until', 'validUntil', { type: 'date' }) : qeF('PO number', 'poNumber')}${qeF('Label of this field', 'm2Label')}</div></fieldset>
 <fieldset class="qe-fs"><legend>Items</legend><div id="qeItems">${qeItemsHTML()}</div>
   <div class="qe-actions-row"><button type="button" class="btn" data-act="qeAddItem">+ Add item</button></div>
-  <label class="qe-l">Search products<span class="qe-product-search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" data-in="qeProductSearch" aria-controls="qeProd" placeholder="Name, SKU or barcode" value="${esc(qe.productQuery || '')}"></span></label>
-  <div class="qe-addprod"><select id="qeProd" aria-label="Matching products">${prodOpts}</select><button type="button" class="btn" data-act="qeAddProduct">Add product</button></div></fieldset>
+  <div class="qe-addprod"><select id="qeProd"><option value="">Add from products…</option>${prodOpts}</select><button type="button" class="btn" data-act="qeAddProduct">Add product</button></div></fieldset>
 <fieldset class="qe-fs"><legend>Terms &amp; conditions (one per line)</legend>${qeF('', 'terms', { area: 1, rows: 5 })}</fieldset>
 <fieldset class="qe-fs"><legend>Bank details</legend><label class="qe-l qe-ck"><input type="checkbox" data-in="qe" data-k="bankOn" ${d.bankOn ? 'checked' : ''}> Show bank details</label>${qeF('Account number', 'accNo')}${qeF('Account name', 'accName')}<div class="qe-row2">${qeF('Bank', 'bank')}${qeF('Branch', 'branch')}</div></fieldset>
 <div class="qe-actions"><button type="button" class="btn btn-p" data-act="qePdf">Print / save PDF</button><button type="button" class="btn" data-act="qePrint">Print</button><button type="button" class="btn" data-act="qeReset">Reset</button></div>`;
-  const select = $('#qeProd', panel);
-  select.disabled = select.options.length < 2;
-  panel.querySelector('[data-act="qeAddProduct"]').disabled = select.disabled;
   panel.scrollTop = st;
 }
 function qeRender() {
   const sc = $('#qeScaler'); if (!sc || !qe) return;
-  sc.innerHTML = qdDocumentPreview(qe.d);
+  sc.innerHTML = qdPreviewHTML(qe.d);
   qeFit();
-  if (document.fonts?.status === 'loading') document.fonts.ready.then(() => {
-    if (sc.isConnected && qe) { sc.innerHTML = qdDocumentPreview(qe.d); qeFit(); }
-  });
+  const w = $('#qeWarn'); if (w) w.hidden = !qdOverflow(sc);
 }
 I.qe = (v, el) => { if (!qe) return; qe.d[el.dataset.k] = v; qe.dirty = true; qeRender(); };
 I.qei = (v, el) => { if (!qe) return; const it = qe.d.items[+el.dataset.n], f = el.dataset.f; if (!it) return; it[f] = f === 'name' ? v : num(v); qe.dirty = true; qeRender(); };
@@ -1639,7 +1602,7 @@ I.qeCust = v => {
   if (!qe) return; const c = cust(v); qe.d.customerId = v; qe.dirty = true;
   qe.d.items.forEach(item => {
     const p = item.pid && prod(item.pid);
-    if (p) { const customerPrice = qdCustomerPrice(p, c); item.regularPrice = customerPrice; item.price = customerPrice; }
+    if (p) { item.regularPrice = num(p.price); item.price = qdCustomerPrice(p, c); }
   });
   if (c) { Object.assign(qe.d, { billName: c.name || '', billPhone: c.phone || '', billAddress: c.address || '' }); ['billName', 'billPhone', 'billAddress'].forEach(k => { const e = document.querySelector(`#qePanel [data-k="${k}"]`); if (e) e.value = qe.d[k]; }); }
   qeForm(); qeRender();
@@ -1704,7 +1667,7 @@ A.qeSave = () => {
   qeMount(); toast(inv ? 'Invoice document saved' : 'Quotation saved');
 };
 
-A.convertQuote = async id => { const q = db.quotations.find(x => x.id === id); if (!q || q.status === 'converted' || q.type === 'invoice') return; if (!(await confirmDlg(`Convert ${q.no} to a sale? Stock and payment will be handled in Point of Sale.`, 'Continue'))) return; if (cart.length) return toast('Finish or hold the current bill before loading a quotation', 'err'); const missing = q.items.filter(i => i.pid && !prod(i.pid)); if (missing.length) return toast('A quoted product is no longer in the product list', 'err'); for (const i of q.items) { if (!i.pid) return toast('Custom quotation items cannot be converted to a stock sale. Replace them with products first.', 'err'); const p = prod(i.pid); if (p.tracked || num(i.qty) > p.stock) return toast(`${p.name} is tracked by serial number or has insufficient stock`, 'err'); } cart = q.items.map(i => { const p = prod(i.pid), regular = num(i.regularPrice ?? p.price), quoted = num(i.price); return { pid:i.pid, name:p.name, qty:num(i.qty), price:regular, disc:r2(Math.max(regular - quoted, 0) * num(i.qty)), cost:averageCostOf(p) || 0, dev:null, imei:'', warrantyM:p.warranty || 0 }; }); ps.cust = q.customerId || ''; ps.customerReady = !!cust(ps.cust); ps.customerPhone = cust(ps.cust)?.phone || ''; ps.dVal = 0; q.status = 'accepted'; q.acceptedAt = nowISO(); save(); nav('pos'); toast('Quote loaded into Point of Sale. Review tax and complete payment to create the sale.'); };
+A.convertQuote = async id => { const q = db.quotations.find(x => x.id === id); if (!q || q.status === 'converted' || q.type === 'invoice') return; if (!(await confirmDlg(`Convert ${q.no} to a sale? Stock and payment will be handled in Point of Sale.`, 'Continue'))) return; if (cart.length) return toast('Finish or hold the current bill before loading a quotation', 'err'); const missing = q.items.filter(i => i.pid && !prod(i.pid)); if (missing.length) return toast('A quoted product is no longer in the product list', 'err'); for (const i of q.items) { if (!i.pid) return toast('Custom quotation items cannot be converted to a stock sale. Replace them with products first.', 'err'); const p = prod(i.pid); if (p.tracked || num(i.qty) > p.stock) return toast(`${p.name} is tracked by serial number or has insufficient stock`, 'err'); } cart = q.items.map(i => { const p = prod(i.pid), regular = num(p.price), quoted = num(i.price); return { pid:i.pid, name:p.name, qty:num(i.qty), price:regular, disc:r2(Math.max(regular - quoted, 0) * num(i.qty)), cost:averageCostOf(p) || 0, dev:null, imei:'', warrantyM:p.warranty || 0 }; }); ps.cust = q.customerId || ''; ps.customerReady = !!cust(ps.cust); ps.customerPhone = cust(ps.cust)?.phone || ''; ps.dVal = 0; q.status = 'accepted'; q.acceptedAt = nowISO(); save(); nav('pos'); toast('Quote loaded into Point of Sale. Review tax and complete payment to create the sale.'); };
 /* ================= INVOICE: ONE BUSINESS INVOICE DESIGN + PRINTER & PAGE SETUP =================
    The "Business invoice" is the same A4 design that the Quotations section uses for its Invoice tab.
    It is edited on this page and saved once in settings.invoiceDesign (additive setting, read defensively).
@@ -1720,6 +1683,17 @@ const IV_FIELDS = [...QE_COMPANY, 'dateLabel', 'm2Label', 'numLabel', 'terms', '
 const IV_IMAGES = ['docLogo', 'docBulb', 'docSign'];
 const IV_PAPERS = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
 const IV_SHEET_CSS = '.iv-sheet{position:relative;overflow:hidden;background:#fff;box-sizing:border-box}.iv-fit{position:absolute;width:794px;height:1122px;transform-origin:0 0}';
+const IV_MULTI_PAGE_CSS = `.qd.qd-multipage{height:auto;min-height:0;overflow:visible;position:relative;zoom:var(--iv-zoom,1);left:var(--iv-offset-x,0);top:var(--iv-offset-y,0)}
+.qd-multipage .qd-it thead{display:table-header-group}
+.qd-multipage .qd-it tr{break-inside:avoid;page-break-inside:avoid}
+.qd-multipage .qd-bottom{break-inside:avoid;page-break-inside:avoid}
+.qd-multipage .qd-sig,.qd-multipage .qd-csig{position:static;display:inline-block;vertical-align:top;margin:28px 0 0 36px}
+.qd-multipage .qd-ty{position:static;width:250px;margin:18px 30px 18px auto}
+.qd-multipage .qd-ft{position:static;margin-top:14px;break-inside:avoid;page-break-inside:avoid}`;
+const IV_PREVIEW_CSS = `.iv-preview-scroll{display:flex;justify-content:center;align-items:flex-start;width:100%;height:100%;min-height:0;overflow:auto;overscroll-behavior:contain;background:#edf0f5;border-radius:8px;padding:12px}
+.iv-preview-fit{position:relative;flex:0 0 auto}
+.iv-preview-scale{position:absolute;left:50%;top:0;width:794px;transform:translateX(-50%) scale(var(--iv-preview-scale,.65));transform-origin:top center}
+.qd.qd-multipage.iv-preview-document{min-height:1122px;box-shadow:0 3px 14px #10182824}`;
 const ivClamp = (v, lo, hi) => Math.min(hi, Math.max(lo, num(v)));
 const ivIsBiz = () => S().invoiceStyle !== 'receipt';
 let iv = null;                         // open design editor: { d: working copy, dirty }
@@ -1739,7 +1713,29 @@ const invoiceDesign = () => qdBlank('invoice');
 
 /* Business invoice as shown on screen (sales window, reprint preview). It carries its own CSS. */
 function businessInvoiceHTML(s) {
-  return `<style>${qdFontCss()}${QD_CSS}${IV_CATALOG_CSS}.iv-wrap{max-width:100%;overflow:auto}</style><div class="iv-wrap">${invoiceFromDocumentTemplate(s, invoiceDesign())}</div>`;
+  const doc = invoiceFromDocumentTemplate(s, invoiceDesign()).replace('<div class="qd"', '<div class="qd qd-multipage iv-preview-document"');
+  return `<style>${qdFontCss()}${QD_CSS}${IV_CATALOG_CSS}${IV_MULTI_PAGE_CSS}${IV_PREVIEW_CSS}</style><div class="iv-preview-scroll"><div class="iv-preview-fit"><div class="iv-preview-scale">${doc}</div></div></div>`;
+}
+
+function ivFitSalePreview(overlay) {
+  const viewport = overlay?.querySelector('.iv-preview-scroll'), fit = viewport?.querySelector('.iv-preview-fit'), page = fit?.querySelector('.qd');
+  const scaled = fit?.querySelector('.iv-preview-scale');
+  if (!viewport || !fit || !page || !scaled) return;
+  const modalBox = overlay.querySelector('.modal'), body = overlay.querySelector('.mb'), footer = overlay.querySelector('.mf');
+  if (modalBox) { modalBox.style.display = 'flex'; modalBox.style.flexDirection = 'column'; modalBox.style.overflow = 'hidden'; }
+  if (body) { body.style.display = 'flex'; body.style.flexDirection = 'column'; body.style.flex = '1 1 auto'; body.style.minHeight = '0'; body.style.overflow = 'hidden'; }
+  if (footer) { footer.style.flex = '0 0 auto'; footer.style.position = 'sticky'; footer.style.bottom = '0'; }
+  const resize = () => {
+    const widthScale = (viewport.clientWidth - 24) / 794;
+    const heightScale = (viewport.clientHeight - 24) / 1122;
+    const scale = Math.max(0.25, Math.min(1, widthScale, heightScale));
+    scaled.style.setProperty('--iv-preview-scale', scale.toFixed(3));
+    fit.style.width = `${794 * scale}px`;
+    fit.style.height = `${Math.max(1122, page.scrollHeight) * scale}px`;
+  };
+  resize();
+  if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(viewport);
+  else window.addEventListener('resize', resize);
 }
 
 /* ---- printer & page setup: business invoice ---- */
@@ -1756,14 +1752,23 @@ function bizSheetHTML(inner, preview) {      // the A4 design placed on the chos
   const c = bizPrintCfg(), left = `calc(${(c.ml + c.ox).toFixed(2)}mm + ${((c.pw - 794 * c.k) / 2).toFixed(2)}px)`;
   return `<div class="iv-sheet" style="width:${c.W}mm;height:${preview ? c.H : (c.H - 0.4).toFixed(1)}mm${preview ? ';box-shadow:0 6px 30px rgba(10,40,100,.25)' : ''}"><div class="iv-fit" style="left:${left};top:${(c.mt + c.oy).toFixed(2)}mm;transform:scale(${c.k})">${inner}</div></div>`;
 }
-function printBizDoc(inner, title) {
+function printBizDoc(inner, title, multiPage = false) {
   const c = bizPrintCfg();
+  if (multiPage) {
+    const doc = inner.replace('<div class="qd"', '<div class="qd qd-multipage"');
+    const css = qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_MULTI_PAGE_CSS +
+      `@page{size:${c.W}mm ${c.H}mm;margin:${c.mt}mm ${c.mr}mm ${c.mb}mm ${c.ml}mm}` +
+      `html,body{margin:0;padding:0;background:#fff;overflow:visible}` +
+      `.qd-multipage{--iv-zoom:${c.k};--iv-offset-x:${c.ox}px;--iv-offset-y:${c.oy}px}`;
+    return printHTML(doc, css, title || 'Invoice',
+      c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } });
+  }
   return printHTML(bizSheetHTML(inner, false), qdFontCss() + QD_CSS + IV_CATALOG_CSS + IV_SHEET_CSS + `@page{size:${c.W}mm ${c.H}mm;margin:0}html,body{margin:0;padding:0;background:#fff;overflow:hidden}`, title || 'Invoice',
     c.std ? { paperSize: c.std } : { pageSizeMm: { width: c.W, height: c.H } });
 }
 /* Sale invoice / receipt print. Used by Sales & Returns and the sale-complete window. */
 function printSaleDoc(s) {
-  if (ivIsBiz()) return printBizDoc(invoiceFromDocumentTemplate(s, invoiceDesign()), s.no);
+  if (ivIsBiz()) return printBizDoc(invoiceFromDocumentTemplate(s, invoiceDesign()), s.no, true);
   const w = S().receiptSize;
   printHTML(receipt(s), '', s.no, w === 'A4' || w === 'Letter' ? { paperSize: w } : {});   // roll widths follow the printer; sheets pass the paper size
 }
