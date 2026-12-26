@@ -5,6 +5,7 @@
 const crypto=require('node:crypto');
 const {hash}=require('./_password');
 const {audit}=require('./_sa_audit');
+const U=require('./_sa_usage');
 const {registerTenantDomain}=require('./_vercel-domain');
 
 const safeId=x=>typeof x==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(x);
@@ -54,17 +55,23 @@ async function dashboard(database){
   const live={status:{$nin:['deleted','cancelled']}};
   const expiring=until=>({status:{$in:['active','trial','grace']},$or:[{expiresAt:{$gte:now,$lte:until}},{trialEndsAt:{$gte:now,$lte:until}}]});
   const tenants=database.collection('tenants');
-  const [statusRows,newThisMonth,exp7,exp30,attention,recent,userRows,storage,audits]=await Promise.all([
-    tenants.aggregate([{$group:{_id:'$status',n:{$sum:1}}}]).toArray(),
-    tenants.countDocuments({...live,createdAt:{$gte:month}}),
-    tenants.countDocuments(expiring(in7)),
-    tenants.countDocuments(expiring(in30)),
-    tenants.find({$or:[{status:{$in:['grace','expired','suspended']}},{status:{$in:['active','trial']},$or:[{expiresAt:{$lte:in14}},{trialEndsAt:{$lte:in14}}]}]},{projection:{name:1,slug:1,status:1,expiresAt:1,trialEndsAt:1,planSnapshot:1,staffCount:1,createdAt:1}}).limit(30).toArray(),
-    tenants.find(live,{projection:{name:1,slug:1,status:1,expiresAt:1,trialEndsAt:1,planSnapshot:1,staffCount:1,createdAt:1}}).sort({createdAt:-1}).limit(5).toArray(),
+  // One collection scan/response for the six independent tenant summaries.
+  // Keep the exact existing filters and the license state refresh above.
+  const summaryFields={name:1,slug:1,status:1,expiresAt:1,trialEndsAt:1,planSnapshot:1,staffCount:1,createdAt:1};
+  const [tenantSummary,userRows,storage,audits]=await Promise.all([
+    tenants.aggregate([{$facet:{
+      statuses:[{$group:{_id:'$status',n:{$sum:1}}}],
+      newThisMonth:[{$match:{...live,createdAt:{$gte:month}}},{$count:'n'}],
+      exp7:[{$match:expiring(in7)},{$count:'n'}],
+      exp30:[{$match:expiring(in30)},{$count:'n'}],
+      attention:[{$match:{$or:[{status:{$in:['grace','expired','suspended']}},{status:{$in:['active','trial']},$or:[{expiresAt:{$lte:in14}},{trialEndsAt:{$lte:in14}}]}]}},{$limit:30},{$project:summaryFields}],
+      recent:[{$match:live},{$sort:{createdAt:-1}},{$limit:5},{$project:summaryFields}]
+    }}]).toArray(),
     database.collection('users').aggregate([{$group:{_id:'$active',n:{$sum:1}}}]).toArray(),
     database.collection('pos_state').aggregate([{$group:{_id:null,bytes:{$sum:{$bsonSize:'$data'}}}}]).toArray().catch(()=>[]),
     database.collection('audit_logs').find({},{projection:{_id:0,ts:1,actorEmail:1,action:1,summary:1}}).sort({ts:-1}).limit(8).toArray()
   ]);
+  const summary=tenantSummary[0]||{},statusRows=summary.statuses||[],newThisMonth=summary.newThisMonth?.[0]?.n||0,exp7=summary.exp7?.[0]?.n||0,exp30=summary.exp30?.[0]?.n||0,attention=summary.attention||[],recent=summary.recent||[];
   const counts={};for(const s of STATUSES)counts[s]=0;for(const r of statusRows)counts[r._id]=r.n;
   const tenantCount=Object.entries(counts).filter(([k])=>!['deleted','cancelled'].includes(k)).reduce((n,[,v])=>n+v,0);
   const activeUsers=userRows.find(r=>r._id===true)?.n||0,totalUsers=userRows.reduce((n,r)=>n+r.n,0);
@@ -72,7 +79,7 @@ async function dashboard(database){
 }
 
 /* ---------- tenants ---------- */
-async function list(database,q={}){
+async function list(database,q={},includeUsage=false){
   const page=Math.max(1,Number(q.page)||1),limit=Math.min(100,Math.max(1,Number(q.limit)||25)),filter={};
   if(q.state==='all'||!q.state)filter.status={$ne:'deleted'};
   else if(STATUSES.includes(q.state))filter.status=q.state;
@@ -80,17 +87,29 @@ async function list(database,q={}){
   if(term){const r={$regex:esc(term),$options:'i'};filter.$or=[{name:r},{slug:r},{'contact.email':r},{'contact.name':r}];}
   const sort=['name','createdAt','expiresAt','status'].includes(q.sort)?q.sort:'createdAt';
   const tenants=database.collection('tenants');
-  const [docs,total]=await Promise.all([tenants.find(filter).sort({[sort]:q.order==='asc'?1:-1,_id:1}).skip((page-1)*limit).limit(limit).toArray(),tenants.countDocuments(filter)]);
-  const ids=docs.map(t=>t._id),[counts,stats]=await Promise.all([staffCounts(database,ids),dataStats(database,ids)]);
-  return {items:docs.map(t=>decorate(t,counts,stats)),page,limit,total};
+  const picker=q.picker==='1';
+  const [docs,total]=await Promise.all([tenants.find(filter,picker?{projection:{_id:1,name:1,slug:1,status:1}}:{}).sort({[sort]:q.order==='asc'?1:-1,_id:1}).skip((page-1)*limit).limit(limit).toArray(),tenants.countDocuments(filter)]);
+  if(picker)return {items:docs,page,limit,total};
+  const ids=docs.map(t=>t._id),range=U.periodRange(q.period);
+  const [counts,stats]=await Promise.all([staffCounts(database,ids),includeUsage?U.usageStats(database,ids,range).catch(async()=>dataStats(database,ids)):dataStats(database,ids)]);
+  const items=docs.map(t=>{
+    if(!includeUsage)return decorate(t,counts,stats);
+    const u=stats.get(t._id);
+    const metadata=new Map(u?[[t._id,{bytes:u.available?u.dataBytes:u.bytes,revision:u.revision,updatedAt:u.available?u.lastSyncAt:u.updatedAt}]]:[]);
+    return {...decorate(t,counts,metadata),transactionUsage:u?.available?u:{available:false}};
+  });
+  return {items,page,limit,total,...(includeUsage?{range}:{})};
 }
-async function get(database,id){
+async function get(database,id,includeUsage=false,period){
   if(!safeId(id))throw fail('Invalid tenant id');
   const tenant=await database.collection('tenants').findOne({_id:id});
   if(!tenant)throw fail('Tenant not found',404,'NOT_FOUND');
-  const [counts,stats]=await Promise.all([staffCounts(database,[id]),dataStats(database,[id])]);
-  const d=decorate(tenant,counts,stats);
-  return {tenant,usage:{users:d.userCount,activeStaff:d.activeStaff,dataBytes:d.dataBytes,revision:d.revision,lastActiveAt:d.lastActiveAt}};
+  const range=U.periodRange(period);
+  const [counts,stats]=await Promise.all([staffCounts(database,[id]),includeUsage?U.usageStats(database,[id],range).catch(async()=>dataStats(database,[id])):dataStats(database,[id])]);
+  const u=includeUsage?stats.get(id):null;
+  const metadata=includeUsage?new Map(u?[[id,{bytes:u.available?u.dataBytes:u.bytes,revision:u.revision,updatedAt:u.available?u.lastSyncAt:u.updatedAt}]]:[]):stats;
+  const d=decorate(tenant,counts,metadata);
+  return {tenant,usage:{users:d.userCount,activeStaff:d.activeStaff,dataBytes:d.dataBytes,revision:d.revision,lastActiveAt:d.lastActiveAt},...(includeUsage?{range,transactionUsage:u?.available?u:{available:false}}:{})};
 }
 async function create(database,actor,req,body){
   const name=String(body.name||'').trim(),slug=String(body.slug||'').trim().toLowerCase(),business=name,username=String(body.username||'').trim().toLowerCase(),ownerName=String(body.ownerName||'').trim(),email=String(body.email||'').trim().toLowerCase();

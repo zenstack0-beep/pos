@@ -6,6 +6,7 @@ const {hash,verify}=require('./_password');
 const A=require('./_sa_auth');
 const {audit}=require('./_sa_audit');
 const T=require('./_sa_tenants');
+const U=require('./_sa_usage');
 const B=require('./_sa_billing');
 
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'};
@@ -53,9 +54,9 @@ module.exports=async function(req,res){for(const[k,v]of Object.entries(headers))
  case 'session.logout':requireMethod('POST');await audit(dbx,admin,req,'session.logout','superadmin',admin.id,null,'Super admin signed out');await dbx.collection('superadmin_sessions').deleteOne({_id:session._id});A.clearCookie(res);result={ok:true};break;
  case 'session.sessions':{if(req.method==='GET')result={items:await dbx.collection('superadmin_sessions').find({adminId:admin.id,expiresAt:{$gt:new Date()}},{projection:{_id:0,tokenHash:0,csrfHash:0,csrfToken:0}}).sort({lastSeenAt:-1}).limit(100).toArray()};else{requireMethod('POST');await audit(dbx,admin,req,'session.revoke_all','superadmin',admin.id,null,'All super admin sessions revoked');await dbx.collection('superadmin_sessions').deleteMany({adminId:admin.id});A.clearCookie(res);result={ok:true};}break;}
  case 'session.password':{requireMethod('POST');if(String(body.newPassword||'').length<14)throw fail('Password must be at least 14 characters',400,'VALIDATION');const full=await dbx.collection('superadmins').findOne({id:admin.id});if(!await verify(String(body.currentPassword||''),full.passwordHash))throw fail('Current password is incorrect',401,'INVALID_CREDENTIALS');await dbx.collection('superadmins').updateOne({id:admin.id},{$set:{passwordHash:await hash(body.newPassword),updatedAt:new Date()}});await audit(dbx,admin,req,'password.change','superadmin',admin.id,null,'Super admin password changed');result={ok:true};break;}
- case 'dashboard':requireMethod('GET');result=await T.dashboard(dbx);break;
- case 'tenants.list':requireMethod('GET');result=await T.list(dbx,Object.fromEntries(u.searchParams));break;
- case 'tenants.get':{requireMethod('GET');result=await T.get(dbx,String(u.searchParams.get('id')||''));break;}
+ case 'dashboard':requireMethod('GET');if(u.searchParams.get('view')==='usage'){if(admin.role!=='root')throw fail('Access denied',403,'FORBIDDEN');result=await U.overview(dbx,u.searchParams.get('period'));}else result=await T.dashboard(dbx);break;
+ case 'tenants.list':requireMethod('GET');result=await T.list(dbx,Object.fromEntries(u.searchParams),admin.role==='root'&&u.searchParams.get('usage')==='1');break;
+ case 'tenants.get':{requireMethod('GET');result=await T.get(dbx,String(u.searchParams.get('id')||''),admin.role==='root'&&u.searchParams.get('usage')==='1',u.searchParams.get('period'));break;}
  case 'tenants.create':requireMethod('POST');{const settings=await dbx.collection('superadmin_settings').findOne({_id:'global'});result=await T.create(dbx,admin,req,{...body,trialDays:body.trialDays??settings?.defaultTrialDays??14,graceDays:body.graceDays??settings?.defaultGraceDays??7});break;}
  case 'tenants.update':requireMethod('POST');result=await T.update(dbx,admin,req,String(body.id||''),body);break;
  case 'tenants.delete':{requireMethod('POST');const id=String(body.id||'');const t=await dbx.collection('tenants').findOne({_id:id});if(!t)throw fail('Tenant not found',404,'NOT_FOUND');if(body.confirmName!==t.name)throw fail('Tenant name confirmation does not match',400,'CONFIRMATION');if(!t.exportedAt||Date.now()-new Date(t.exportedAt).getTime()>86400000)throw fail('Export tenant data before deleting',409,'EXPORT_REQUIRED');await dbx.collection('tenants').updateOne({_id:id},{$set:{status:'deleted',deletedAt:new Date(),updatedAt:new Date(),deleteReason:String(body.reason||'').slice(0,300)}});await audit(dbx,admin,req,'tenant.delete','tenant',id,id,`Tenant soft-deleted after export${body.reason?`: ${String(body.reason).slice(0,250)}`:''}`);result={ok:true,restoreUntil:new Date(Date.now()+30*86400000)};break;}

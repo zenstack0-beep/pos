@@ -2,6 +2,7 @@
 (() => {
   const $=s=>document.querySelector(s), main=$('#main'), nav=$('#nav'), notice=$('#notice'), modal=$('#modal');
   let csrf='', admin=null, page=1, tenantName='';
+  let usagePeriod='month';
   const el=(tag,text,cls)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=String(text);if(cls)x.className=cls;return x;};
   const safeCsv=rows=>rows.map(row=>row.map(value=>{let s=String(value??'');if(typeof value==='string'&&/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}).join(',')).join('\r\n');
   const btn=(label,fn,cls='')=>{const b=el('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
@@ -92,7 +93,63 @@
 
   /* ================= Shared helpers ================= */
   const num=v=>Number(v||0).toLocaleString();
-  const mbText=b=>`${(Number(b||0)/1048576).toFixed(2)} MB`;
+  const mbText=b=>Number(b||0)>=1048576?`${(Number(b||0)/1048576).toFixed(2)} MB`:Number(b||0)>=1024?`${(Number(b||0)/1024).toFixed(1)} KB`:`${num(b)} B`;
+  const usagePatterns=[['today','Today'],['7d','Last 7 days'],['30d','Last 30 days'],['month','This month'],['all','All time']];
+  const periodLabel=range=>range?.from?`${range.from} – ${range.to} (Sri Lanka)`:'All recorded dates';
+  const usageText=(u,key,format=num)=>u?.available?format(u[key]):'—';
+  const amountText=(u,key)=>u?.available?money(u.currency,u[key])+(u.missingAmounts?' *':''):'—';
+  const metric=(label,value,hint='',tone='')=>{const c=el('div',undefined,'card metric '+tone);c.append(el('small',label),el('b',value));if(hint)c.append(el('small',hint,'muted'));return c;};
+  function usagePeriodField(){const f=field('Reporting period','select');options(f.control,usagePatterns,usagePeriod);return f;}
+  function usageNote(){return el('p','Completed cloud POS sales (including credit and tax); returns shown separately. Net = billed sales less refunds, not cash received or profit. Storage is snapshot BSON size, not the entire database or offline device storage.','muted usage-note');}
+  function currencyBreakdown(parent,currencies){
+    if(!currencies?.length){parent.append(el('p','No recorded sale amounts for this period.','empty'));return;}
+    const wrap=el('div',undefined,'currency-grid');
+    for(const c of currencies){const x=el('div',undefined,'currency-row');x.append(el('strong',c.currency),el('span','Billed '+money(c.currency,c.salesAmount)),el('span','Refunds '+money(c.currency,c.refundAmount)),el('b','Net '+money(c.currency,c.netAmount)));wrap.append(x);}
+    parent.append(wrap);
+  }
+  function usageTable(parent,rows){
+    if(!rows.length){parent.append(el('p','No available cloud snapshots yet.','empty'));return;}
+    const t=table(['Shop','Status','Completed sales','Billed amount','Returns / refunds','Stored data',''],rows,(tr,r)=>{
+      const name=el('td'),u=r.usage;name.append(el('strong',r.name),el('small',r.slug||'','muted'));const st=el('td');st.append(pill(r.status));
+      const refunds=el('td');refunds.append(el('strong',usageText(u,'returnCount')),el('small',amountText(u,'refundAmount')));
+      tr.append(name,st,el('td',usageText(u,'salesCount'),'numeric'),el('td',amountText(u,'salesAmount'),'numeric'),refunds,el('td',usageText(u,'dataBytes',mbText),'numeric'));
+      const a=el('td',undefined,'actions');a.append(btn('Open',()=>{location.hash=`#/tenants/${encodeURIComponent(r.id)}`;}));tr.append(a);
+    });t.classList.add('usage-table');parent.append(t);
+  }
+  function attachOverviewUsage(target,run){
+    const top=el('div',undefined,'section-toolbar'),copy=el('div');copy.append(el('h2','Tenant usage monitor'),el('p','Read-only visibility to guide future plan decisions. No limits applied.','muted'));
+    const period=usagePeriodField(),refresh=btn('Refresh usage',()=>load());top.append(copy,period,refresh);target.append(top,usageNote());
+    const out=el('div');target.append(out);let serial=0,ranking='sales';
+    async function load(){
+      const mine=++serial;out.replaceChildren(el('p','Loading usage summaries…','loading-state'));refresh.disabled=true;
+      try{
+        const d=await api(`dashboard&view=usage&period=${encodeURIComponent(usagePeriod)}`);
+        if(run!==dashRun||!admin||mine!==serial||!target.isConnected)return;
+        out.replaceChildren();const t=d.totals;
+        out.append(el('p',periodLabel(d.range),'period-badge'));
+        const grid=el('div',undefined,'grid usage-kpis');
+        const one=t.currencies?.length===1?t.currencies[0]:null;
+        grid.append(metric('Completed sales',num(t.salesCount),'Cloud snapshots'),metric('Billed amount',one?money(one.currency,one.salesAmount):t.currencies?.length?'Multiple currencies':'—','Including tax and credit'),metric('Net billed',one?money(one.currency,one.netAmount):t.currencies?.length?'See breakdown':'—','Sales less refunds'),metric('Returns',num(t.returnCount),'Recorded return events'),metric('Stored POS data',mbText(t.storageBytes),'Across current tenants'),metric('Shops reporting',`${d.tenantCount-t.unavailable} / ${d.tenantCount}`,'Snapshots available'));
+        out.append(grid);
+        if(t.unavailable||t.missingAmounts)out.append(el('p',`${t.unavailable} unavailable snapshot(s); ${t.missingAmounts} record(s) with missing amount. Displayed totals may be incomplete.`,'warning-note'));
+        currencyBreakdown(out,t.currencies);
+        const toolbar=el('div',undefined,'section-toolbar'),caption=el('h3','Highest usage by shop');const sort=field('Rank by','select');options(sort.control,[['sales','Completed sales'],['storage','Stored data']],ranking);toolbar.append(caption,sort,btn('All tenants',()=>{location.hash='#/tenants';},'primary'));out.append(toolbar);
+        const rankOut=el('div');out.append(rankOut);
+        const render=()=>{rankOut.replaceChildren();usageTable(rankOut,ranking==='storage'?d.storageRanking:d.ranking);};
+        sort.control.addEventListener('change',()=>{ranking=sort.control.value;render();});render();
+      }catch(e){if(run===dashRun&&mine===serial&&target.isConnected&&!e.handled)out.replaceChildren(el('p',e.message,'error-text'),btn('Retry usage',load));}
+      finally{if(mine===serial)refresh.disabled=false;}
+    }
+    period.control.addEventListener('change',()=>{usagePeriod=period.control.value;load();});load();
+  }
+  function appendTenantUsage(parent,u,range){
+    parent.replaceChildren();parent.append(el('p',periodLabel(range),'period-badge'));
+    if(!u?.available){parent.append(el('p','Cloud usage snapshot is not available.','empty'));return;}
+    const grid=el('div',undefined,'grid usage-kpis');
+    grid.append(metric('Completed sales',num(u.salesCount),'Recorded sale receipts'),metric('Billed amount',amountText(u,'salesAmount'),'Including tax and credit'),metric('Returns / refunds',num(u.returnCount),amountText(u,'refundAmount')),metric('Net billed amount',amountText(u,'netAmount'),'Sales less refunds'),metric('Stored POS data',mbText(u.dataBytes),'Cloud snapshot size'),metric('Last snapshot',fmt(u.lastSyncAt),`Revision ${num(u.revision)}`));
+    parent.append(grid);
+    if(u.missingAmounts)parent.append(el('p',`${u.missingAmounts} record(s) with unavailable amounts.`,'warning-note'));
+  }
   const fmt=v=>{const d=v?new Date(v):null;return d&&!Number.isNaN(d.getTime())?d.toLocaleString([],{dateStyle:'medium',timeStyle:'short'}):'—';};
   const fmtDay=v=>{const d=v?new Date(v):null;return d&&!Number.isNaN(d.getTime())?d.toLocaleDateString([],{dateStyle:'medium'}):'—';};
   const cap=v=>String(v||'').charAt(0).toUpperCase()+String(v||'').slice(1);
@@ -135,8 +192,10 @@
   let dashRun=0;
   async function dashboard(){
     const run=++dashRun;
-    heading('Dashboard',btn('Refresh',()=>dashboard()));
-    const status=el('p','Loading dashboard…','muted');main.append(status);
+    heading('Command centre',btn('Refresh dashboard',()=>dashboard(),'primary'));
+    const intro=el('div',undefined,'dashboard-intro');intro.append(el('span','PLATFORM OVERVIEW','eyebrow'),el('h2','Your POS network at a glance'),el('p','Monitor shop activity, subscription health and cloud usage in one place.'));main.append(intro);
+    if(admin?.role==='root'){const usage=card();usage.classList.add('usage-panel');attachOverviewUsage(usage,run);}
+    const status=el('p','Loading platform overview…','loading-state');main.append(status);
     let d;
     try{d=await api('dashboard');}
     catch(e){
@@ -160,23 +219,18 @@
       ['Suspended',num(counts.suspended),''],
       ['New shops this month',num(d.newTenantsThisMonth),''],
       ['Staff accounts',num(d.totalUsers),`${num(d.activeUsers)} active`],
-      ['Stored POS data',mbText(d.storageBytes),'across all shops']
+      ['Stored POS data',mbText(d.storageBytes),'all cloud snapshots incl. archived']
     ];
-    const grid=el('div',undefined,'grid kpis');
+    const grid=el('div',undefined,'grid kpis platform-kpis');
     for(const [label,value,hint,tone] of kpis){const c=el('div',undefined,`card metric${tone?' '+tone:''}`);c.append(el('small',label),el('b',value));if(hint)c.append(el('small',hint,'muted'));grid.append(c);}
     main.append(grid);
 
     const dist=card('Shops by status'),keys=['active','trial','grace','expired','suspended'],total=keys.reduce((n,k)=>n+(Number(counts[k])||0),0);
     if(!total)dist.append(el('p','No shops yet. Create the first one from Tenants.','empty'));
     else{
-      const bar=el('div',undefined,'bar'),legend=el('div',undefined,'legend');
-      bar.setAttribute('role','img');bar.setAttribute('aria-label',keys.map(k=>`${cap(k)} ${counts[k]||0}`).join(', '));
-      for(const k of keys){
-        const n=Number(counts[k])||0;
-        if(n){const seg=el('span',undefined,`st-${k}`);seg.style.width=`${(n/total)*100}%`;seg.title=`${cap(k)}: ${n}`;bar.append(seg);}
-        const lg=el('span',undefined,'lg');lg.append(el('i',undefined,`dot st-${k}`),document.createTextNode(`${cap(k)} ${n}`));legend.append(lg);
-      }
-      dist.append(bar,legend);
+      const list=el('div',undefined,'status-bars');
+      for(const k of keys){const n=Number(counts[k])||0,r=el('div',undefined,'status-bar'),label=el('span',undefined,'status-name');label.append(el('i',undefined,`dot st-${k}`),el('span',cap(k)));const progress=el('progress');progress.max=total;progress.value=n;progress.className=`progress-${k}`;progress.setAttribute('aria-label',`${cap(k)}: ${n}`);r.append(label,progress,el('b',num(n)));list.append(r);}
+      dist.append(list);
     }
 
     const cols=el('div',undefined,'cols');main.append(cols);
@@ -214,19 +268,28 @@
     q.control.addEventListener('keydown',e=>{if(e.key==='Enter')go2();});
     st.control.addEventListener('change',go2);
     filters.append(q,st,btn('Search',go2,'primary'));
+    if(admin.role==='root'){const period=usagePeriodField();filters.append(period);period.control.addEventListener('change',()=>{usagePeriod=period.control.value;tState.page=1;load();});}
     const out=el('div');main.append(out);
-    const mine=++dashRun;
+    const mine=++dashRun;let requestSerial=0;
     async function load(){
+      const request=++requestSerial;
       out.replaceChildren(el('p','Loading…','muted'));
       let d;
-      try{d=await api(`tenants.list&${qs({page:tState.page,limit:tState.limit,search:tState.search,state:tState.state})}`);}
+      try{d=await api(`tenants.list&${qs({page:tState.page,limit:tState.limit,search:tState.search,state:tState.state,usage:admin.role==='root'?'1':undefined,period:usagePeriod})}`);}
       catch(e){out.replaceChildren();if(!e.handled)out.append(el('p',e.message,'error-text'));return;}
-      if(mine!==dashRun)return;
+      if(mine!==dashRun||request!==requestSerial)return;
       out.replaceChildren();
       if(!d.items.length){out.append(el('p','No tenants match.','empty'));return;}
-      out.append(table(['Shop','Slug','Contact number','Status','Plan','Staff','Expires','Created',''],d.items,(tr,t)=>{
-        const td=el('td');td.append(pill(t.status));
-        tr.append(el('td',t.name),el('td',t.slug||'—'),el('td',t.contact?.phone||'—'),td,el('td',t.planSnapshot?.name||'—'),el('td',`${num(t.activeStaff)} / ${num(t.planSnapshot?.userLimit)}`),el('td',fmtDay(expiryOf(t))),el('td',fmtDay(t.createdAt)));
+      const root=admin.role==='root';
+      if(root)out.append(el('p',periodLabel(d.range)+' · Read-only cloud usage; * means an incomplete amount.','period-badge'));
+      const headers=['Shop','Status','Plan / staff','Expires',...(root?['Completed sales','Billed amount','Returns / refunds']:[]),'Stored data','Last activity',''];
+      out.append(table(headers,d.items,(tr,t)=>{
+        const name=el('td');name.append(el('strong',t.name),el('small',t.slug||'—'),el('small',t.contact?.phone||'—'));
+        const td=el('td');td.append(pill(t.status));const plan=el('td');plan.append(el('strong',t.planSnapshot?.name||'—'),el('small',`${num(t.activeStaff)} / ${num(t.planSnapshot?.userLimit)} staff`),el('small','Created '+fmtDay(t.createdAt)));
+        tr.append(name,td,plan,el('td',fmtDay(expiryOf(t))));
+        const u=t.transactionUsage;
+        if(root){const refunds=el('td');refunds.append(el('strong',usageText(u,'returnCount')),el('small',amountText(u,'refundAmount')));tr.append(el('td',usageText(u,'salesCount'),'numeric'),el('td',amountText(u,'salesAmount'),'numeric'),refunds);}
+        tr.append(el('td',root?usageText(u,'dataBytes',mbText):mbText(t.dataBytes),'numeric'),el('td',fmt(t.lastActiveAt)));
         const a=el('td',undefined,'actions');a.append(btn('Open',()=>{location.hash=`#/tenants/${encodeURIComponent(t._id)}`;}));tr.append(a);
       }));
       pager(out,tState,d.total,load);
@@ -256,7 +319,7 @@
     const run=++dashRun;
     heading('Loading…');
     let d;
-    try{d=await api(`tenants.get&id=${encodeURIComponent(id)}`);}
+    try{d=await api(`tenants.get&${qs({id,usage:admin.role==='root'?'1':undefined,period:usagePeriod})}`);}
     catch(e){main.replaceChildren();const c=card('Tenant could not be loaded');if(!e.handled)c.append(el('p',e.message,'error-text'));c.append(btn('Back to tenants',()=>{location.hash='#/tenants';}));return;}
     if(run!==dashRun)return;
     const t=d.tenant,u=d.usage,contact=t.contact||{},deleted=t.status==='deleted';
@@ -270,6 +333,16 @@
       const c=el('div',undefined,'card metric');c.append(el('small',l),el('b',v));grid.append(c);
     }
     ov.append(grid);
+    if(admin.role==='root'){
+      const usage=card(),top=el('div',undefined,'section-toolbar'),copy=el('div'),period=usagePeriodField(),out=el('div');
+      copy.append(el('h2','Tenant usage & transactions'),el('p','Cloud POS snapshot, read-only.','muted'));top.append(copy,period);usage.append(top,usageNote(),out);appendTenantUsage(out,d.transactionUsage,d.range);
+      let serial=0;
+      period.control.addEventListener('change',async()=>{
+        usagePeriod=period.control.value;const seq=++serial;out.replaceChildren(el('p','Loading usage…','loading-state'));
+        try{const updated=await api(`tenants.get&${qs({id,usage:'1',period:usagePeriod})}`);if(run===dashRun&&seq===serial&&out.isConnected)appendTenantUsage(out,updated.transactionUsage,updated.range);}
+        catch(e){if(run===dashRun&&seq===serial&&!e.handled)out.replaceChildren(el('p',e.message,'error-text'));}
+      });
+    }
 
     if(deleted){
       const c=card('This tenant is deleted');
@@ -332,7 +405,7 @@
     const st={page:1,limit:25,search:'',role:'',status:''},box=el('div');
     parent.append(box);
     let tenantList=[];
-    if(!tenantId){try{tenantList=(await api('tenants.list&limit=100&state=all')).items;}catch(e){if(!e.handled)toast(e.message,true);}}
+    if(!tenantId){try{tenantList=(await api('tenants.list&limit=100&state=all&picker=1')).items;}catch(e){if(!e.handled)toast(e.message,true);}}
     const refresh=()=>{if(onChange)return onChange();return load();};
     const bar=rowIn(box),q=field('Search','search','','search'),role=field('Role','select'),status=field('Status','select'),tsel=field('Shop','select');
     q.control.placeholder='Name or username';
@@ -448,6 +521,13 @@
     // ---- payment details shown to shops ----
     const bank=card('Payment details shown to shops');
     bank.append(el('p','Shops can keep using the POS while payment is due. The amount, bank details, and this contact number appear in the shop until payment is confirmed and activated here. Billing cycle: 30 days from the shop creation date.','muted'));
+    // Fetch independent billing datasets concurrently. Resolve errors into
+    // outcomes immediately so a slow/failed settings request cannot leak an
+    // unhandled rejection. Existing edit and activation actions stay unchanged.
+    const settled=p=>p.then(value=>({value}),error=>({error}));
+    let initialSubs=settled(api(`billing.list&${qs({page:bState.page,limit:bState.limit,search:bState.search,filter:bState.filter})}`));
+    let initialHist=settled(api(`billing.payments&${qs({page:hState.page,limit:hState.limit})}`));
+    const first=async(p,f)=>{if(!p)return f();const r=await p;if(r.error)throw r.error;return r.value;};
     let settings;
     try{settings=(await api('billing.settings.get')).settings;}catch(e){if(!e.handled)bank.append(el('p',e.message,'error-text'));return;}
     if(mine!==dashRun)return;
@@ -470,7 +550,7 @@
 
     async function loadSubs(){
       subsOut.replaceChildren(el('p','Loading…','muted'));
-      let d;try{d=await api(`billing.list&${qs({page:bState.page,limit:bState.limit,search:bState.search,filter:bState.filter})}`);}
+      let d;try{const p=initialSubs;initialSubs=null;d=await first(p,()=>api(`billing.list&${qs({page:bState.page,limit:bState.limit,search:bState.search,filter:bState.filter})}`));}
       catch(e){subsOut.replaceChildren();if(!e.handled)subsOut.append(el('p',e.message,'error-text'));return;}
       if(mine!==dashRun)return;
       subsOut.replaceChildren();
@@ -488,7 +568,7 @@
     }
     async function loadHist(){
       histOut.replaceChildren(el('p','Loading…','muted'));
-      let d;try{d=await api(`billing.payments&${qs({page:hState.page,limit:hState.limit})}`);}
+      let d;try{const p=initialHist;initialHist=null;d=await first(p,()=>api(`billing.payments&${qs({page:hState.page,limit:hState.limit})}`));}
       catch(e){histOut.replaceChildren();if(!e.handled)histOut.append(el('p',e.message,'error-text'));return;}
       if(mine!==dashRun)return;
       histOut.replaceChildren();
@@ -566,6 +646,7 @@
   /* ================= Routing ================= */
   async function route(){
     if(!admin){if(authBox.hidden)showLogin();return;}
+    ++dashRun;
     nav.classList.remove('open');$('#menu').setAttribute('aria-expanded','false');
     const hash=location.hash||'#/dashboard',parts=hash.slice(2).split('?')[0].split('/').filter(Boolean);
     document.querySelectorAll('#nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')===`#/${parts[0]||'dashboard'}`));
