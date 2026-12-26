@@ -56,14 +56,22 @@
 <!-- ============ CONTROL PANEL (visible only after sign-in) ============ -->
 <div id="app" class="wrap" hidden>
 <header>
-  <a class="brand" href="#/dashboard">Smart POS <span>Superadmin</span></a>
+  <a class="brand" href="#/dashboard"><span class="brand-mark" aria-hidden="true">SP</span><span class="brand-name">Smart POS<small>SUPER ADMIN CONSOLE</small></span></a>
   <button id="menu" type="button" aria-label="Toggle navigation" aria-controls="nav" aria-expanded="false">Menu</button>
   <span id="who" class="who"></span>
   <button id="logout" type="button">Sign out</button>
 </header>
 <div id="notice" role="status" aria-live="polite"></div>
 <div class="layout"><nav id="nav" aria-label="Super admin navigation">
-<a href="#/dashboard">Dashboard</a><a href="#/tenants">Tenants</a><a href="#/billing">Billing</a><a href="#/staff">Staff</a><a href="#/licenses">Desktop licenses</a><a href="#/settings" id="settings-link">Settings</a>
+<div class="nav-caption">WORKSPACE</div>
+<a href="#/dashboard"><span class="nav-icon" aria-hidden="true">▦</span>Dashboard</a>
+<a href="#/tenants"><span class="nav-icon" aria-hidden="true">▤</span>Tenants</a>
+<a href="#/billing"><span class="nav-icon" aria-hidden="true">◈</span>Billing</a>
+<a href="#/staff"><span class="nav-icon" aria-hidden="true">◎</span>Staff</a>
+<div class="nav-caption">PLATFORM</div>
+<a href="#/licenses"><span class="nav-icon" aria-hidden="true">◇</span>Desktop licenses</a>
+<a href="#/settings" id="settings-link"><span class="nav-icon" aria-hidden="true">⚙</span>Settings</a>
+<div class="nav-footer"><span class="nav-status-dot"></span> Administration only</div>
 </nav><main id="main"></main></div>
 <div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="dialog"><h2 id="modal-title"></h2><div id="modal-body"></div><div id="modal-actions"></div></div></div>
 </div>
